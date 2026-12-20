@@ -22,7 +22,7 @@ mudi-volte version
 
 | Command | What it does |
 |---|---|
-| `setup` | Checks the router, the modem and the SIM, creates a phone account, switches the modem to External VoLTE mode with voice over IMS only, turns off the router's sleep mode and restarts the router once. When the modem refuses a value, setup sets back what it wrote and fails: no restart, and the service and the sleep settings stay as they were. `-y` answers the question itself |
+| `setup` | Checks the router, the modem and the SIM, creates a phone account, switches the modem to External VoLTE mode with voice over IMS only, turns off the router's sleep mode and restarts the router once. When the modem refuses a value, setup sets back what it wrote and fails: no restart, and the service and the sleep settings stay as they were. `-y` answers the question itself. With `voice` `builtin` (experimental) it first checks that the mode can run here (`mudi-imsd builtin-check`: the kernel module against the running kernel, the modem firmware, the DIAG helper) and stops without touching the modem when it cannot; then it gives the modem its own VoLTE as that mode needs instead (`ims` 1, `voice_disable` 2, `voice_domain` 3, `ue_usage_setting` 0), turns off the sleep mode and restarts the router once; with the modem already so, it only starts the service |
 | `setup --lte-only` | Also keeps the modem on 4G/5G. Rarely needed: it costs the internet where only 3G reaches. `--keep-3g` is the default |
 | `status` | Is the SIM registered, which phones are connected, how many calls were missed |
 | `missed` | Incoming calls that no phone answered, newest first: time, number, reason |
@@ -40,8 +40,9 @@ mudi-volte version
 | `logs` / `logs -f` / `logs -a` | Service log: last lines / follow / all |
 | `start` / `stop` / `restart` | Control the service |
 | `modem status` | Modem settings, including the voice ones that setup changed |
-| `modem builtin` | Give VoLTE back to the modem's own client, restore the sleep settings, switch the service off and restart the router; the package stays |
+| `modem builtin` | Give VoLTE back to the modem's own client, restore the sleep settings, switch the service off and restart the router; the package stays. With `voice` `builtin` the line runs on the modem's own client: the modem is switched as `setup` does it, and the service stays on |
 | `uninstall` | What `modem builtin` does, and also remove the package with its settings and phones. `--keep-config` keeps `/etc/config/mudi-volte`. Removing the package with `opkg remove` or in LuCI > System > Software does the same, except the restart |
+| `report [LINES]` | A report for an issue: package, firmware and modem versions, the modem's mode, MCC/MNC, the radio, the settings that matter, the status and the last LINES (150) lines of the log; phone numbers, the IMSI, the IMEI, tokens, the push login and the phone names are masked |
 | `version` | Package version |
 
 ## Settings
@@ -52,7 +53,11 @@ codecs, ring time, the echo test number, SMS on the phones (`sms`), the SIP
 port, the QR setup port, encryption (`encryption`, `tls_port`, and `plain`:
 whether UDP and TCP stay open next to TLS), the account for
 pushes to sleeping phones (`push_login`, `push_password`; `push_url` and `push_domain`
-only for another FlexiAPI server than subscribe.linphone.org) and the log level.
+only for another FlexiAPI server than subscribe.linphone.org), the address family
+of the IMS connection (`ims_family`), the line mode (`voice`: `builtin` puts the
+calls on the modem's own VoLTE client, experimental; `ims_sms` for its SMS over
+IMS), settings for an operator (`ims_apn`, `ims_profile`, `pcscf`, `pcscf_port`,
+`ipsec_offers`, `net_codecs`, `domain`, `smsc`, `imei`) and the log level.
 The web pages edit the same file. After `uci commit mudi-volte` run
 `mudi-volte restart`.
 
@@ -191,6 +196,9 @@ the network and the phones and keeps none of it.
 |---|---|
 | `/usr/sbin/mudi-imsd` | The VoLTE client and the SIP server for the phones, one static binary, run as the procd service `mudi-volte` |
 | `/usr/sbin/mudi-volte` | Setup and management |
+| `/usr/sbin/mudi-dsi-helper` | Brings up the IMS connection through the firmware's data call library (External VoLTE mode) |
+| `/usr/sbin/mudi-diag-helper` | Reads the modem's call codec and timing from its diagnostics (`voice` `builtin`) |
+| `/usr/lib/mudi-volte/mudi_voicemem.ko` | Kernel module that lends the call audio buffer to the modem's DSP (`voice` `builtin`); GPL-2.0-only |
 | `/etc/config/mudi-volte` | Settings and phone accounts |
 | `/etc/mudi-volte/sms-inbox.jsonl` | SMS that came over IMS, one JSON object per line (the operator may deliver SMS this way instead of to the modem) |
 | `/etc/mudi-volte/missed.jsonl` | Missed calls, one JSON object per line, with full numbers; past 64 KB it is cut to the newest 200 |
@@ -204,7 +212,7 @@ the network and the phones and keeps none of it.
 | `/www/views/gl-sdk4-ui-mudi-volte.common.js.gz`, `/usr/share/oui/menu.d/mudi-volte.json`, `/usr/lib/oui-httpd/rpc/mudi-volte` | The page in the GL admin panel (Applications > Calls & SMS): a Vue 2 component the panel loads by name, its menu entry and its RPC module (Lua). Only the panel's admin may call it |
 | `/www/luci-static/resources/view/mudi-volte/`, `/usr/share/luci/menu.d/`, `/usr/share/rpcd/acl.d/luci-app-mudi-volte.json` | The page in LuCI (Services > Calls & SMS) |
 | `/usr/share/nftables.d/chain-pre/input/20-mudi-volte.nft` | Two firewall rules that let the operator's IPsec traffic in on the IMS connection |
-| `/usr/share/doc/mudi-volte/` | `LICENSE`, `NOTICE`, `THIRD_PARTY.md` and the third-party license texts |
+| `/usr/share/doc/mudi-volte/` | `LICENSE`, `NOTICE`, `THIRD_PARTY.md`, the third-party license texts and `mudi_voicemem.LICENSE`, the GPL-2.0 of the kernel module |
 
 The times of missed calls and of log lines are the router's clock at that
 moment. After a boot the router starts its clock from the newest file under

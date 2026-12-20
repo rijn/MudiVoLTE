@@ -45,6 +45,7 @@ const (
 	endRAT         = "rat-fallback"
 	endReg         = "registration-failed"
 	endSetup       = "setup-failed"
+	endFamily      = "ims-family" // the IMS PDN has no address of the family ims_family asks for
 )
 
 // pdnGone tells whether a session that ended for reason has lost its PDN:
@@ -107,6 +108,9 @@ type service struct {
 	// up brings IMS up and holds it for one session; nil: bringUp. Replaced
 	// in tests.
 	up func(ctx context.Context, tr *regTracker) (string, error)
+	// prepareVoice checks the router for calls through the DSP; nil:
+	// builtinPrepare. Replaced in tests.
+	prepareVoice func() error
 
 	ratMu      sync.Mutex
 	lastNonLTE time.Time
@@ -138,11 +142,21 @@ func runService(cfg *Config, logger *slog.Logger) error {
 		s.state.fail(err)
 		return end(fmt.Errorf("service: %w", err))
 	}
+	// Before any data call: a session per misspelt setting would only end
+	// in pdn-failed, and those restart the radio.
+	if _, err := cfg.imsFamilies(); err != nil {
+		s.state.fail(err)
+		return end(fmt.Errorf("service: %w", err))
+	}
 	if cfg.SIP != nil {
 		sc := cfg.SIP.withDefaults()
 		sc.PhonesFile = cfg.phonesFile()
 		sc.PushFile = cfg.pushFile()
-		s.mgr = newCallManager(cfg, sc, s.net, logger)
+		var dialer imsDialer = s.net
+		if cfg.Voice == voiceBuiltin {
+			dialer = &lineDialer{}
+		}
+		s.mgr = newCallManager(cfg, sc, dialer, logger)
 		s.mgr.onCall = func(c *liveCall) {
 			if prev := s.state.setCall(c); !sameCall(prev, c) {
 				mudiScreen.callChanged(prev, c)
@@ -171,6 +185,13 @@ func runService(cfg *Config, logger *slog.Logger) error {
 		}
 	}
 	killStaleDSI(cfg.dsiHelper(), logger)
+	if cfg.Voice == voiceBuiltin {
+		line := newModemLine(s)
+		if s.mgr != nil {
+			s.mgr.dialer.(*lineDialer).line = line
+		}
+		s.up = s.builtinUp(line)
+	}
 	logger.Info("service: starting", "sip", cfg.SIP != nil, "incoming_all", cfg.IncomingAll,
 		"allow", len(cfg.Allow), "codecs", strings.Join(callConfig(cfg, "", logger).Codecs, ","))
 	s.loop(ctx)
@@ -279,7 +300,7 @@ func (s *service) loop(ctx context.Context) {
 			strikes = 0
 		}
 		failures++
-		if reason != endHelper && reason != endHelperFail {
+		if reason != endHelper && reason != endHelperFail && reason != endFamily {
 			strikes++
 		}
 		s.state.update(func(st *serviceState) {
@@ -299,10 +320,11 @@ func (s *service) loop(ctx context.Context) {
 			lastLost = time.Now()
 		case endPDN, endNoLTE, endSetup:
 			cycle = strikes >= 2
-		case endHelper, endHelperFail:
+		case endHelper, endHelperFail, endFamily:
 			// Neither the radio nor the network had a say in it, and a radio
 			// restart takes the router's Internet down for nothing (§131):
 			// only the wait grows, and the next refusal is not the second.
+			// ims_family against the PDN's family is a setting to change.
 		case endNotExternal:
 			failures, strikes = 0, 0 // not a failure: wait until the modem is put back into external mode
 			_ = s.sleep(ctx, 30*time.Second)
@@ -427,7 +449,7 @@ func (s *service) bringUp(ctx context.Context, tr *regTracker) (string, error) {
 		s.noteRAT(rat)
 	}
 
-	profile := imsProfile(ctx, s.cfg, s.link)
+	profile := imsProfile(ctx, s.cfg, s.link, s.log)
 	s.state.update(func(st *serviceState) { st.Phase = "pdn" })
 	call, err := startDataCall(ctx, s.cfg, profile, s.log)
 	switch {
@@ -444,7 +466,7 @@ func (s *service) bringUp(ctx context.Context, tr *regTracker) (string, error) {
 	if err != nil {
 		return reason, err
 	}
-	routes, err := addHostRoutes(env.iface, env.pcscf)
+	routes, err := addHostRoutes(env.iface, env.local, env.pcscf)
 	defer routes.remove()
 	if err != nil {
 		return endSetup, err
@@ -555,6 +577,10 @@ func (s *service) waitPDN(ctx context.Context, profile int, call *dataCall) (pdn
 		if err == nil {
 			return env, "", nil
 		}
+		var fm *familyMismatch
+		if errors.As(err, &fm) {
+			return pdnEnv{}, endFamily, err
+		}
 		last = err
 		t := time.NewTimer(2 * time.Second)
 		select {
@@ -598,7 +624,7 @@ func (s *service) watch(ctx context.Context, call *dataCall, env pdnEnv, tr *reg
 			return callDown(call, endPDNLost)
 		case <-tick.C:
 		}
-		if ip, err := firstIPv4(env.iface); err != nil || !ip.Equal(env.local) {
+		if !hasAddr(env.iface, env.local) {
 			return endPDNLost, fmt.Errorf("%s lost the IMS address", env.iface)
 		}
 		if n%2 == 0 { // every 10 s: radio access type and the list of phones
@@ -672,23 +698,64 @@ func uriNumber(uri string) string {
 	return ""
 }
 
-// hostRoutes are the /32 routes to the P-CSCF through the IMS interface
-// (§71): the default route points into the internet PDN.
+// hostRoutes are the host routes to the P-CSCF through the IMS interface
+// (§71): the default route points into the internet PDN. On IPv6 there is
+// also a rule that sends everything from our IMS address through the IMS
+// interface. IPv4 sends a packet of a socket bound to the interface even
+// without a route, and the media to the SBC rely on that (netstack.go,
+// bindRTP); IPv6 does not (ENETUNREACH), and no host route covers the SBC.
 type hostRoutes struct {
 	iface string
 	dst   []string
+	table bool // the IPv6 table of the IMS interface is set
+	rule  bool
 }
 
-func addHostRoutes(iface string, ips []net.IP) (*hostRoutes, error) {
+// The routing table and the rule priority of IMS over IPv6: below the
+// rules of GL's policy routing and tailscale (5210 and up) and main.
+const (
+	imsTable    = "7090"
+	imsRulePref = "4990"
+)
+
+var runIP = func(args ...string) ([]byte, error) { return exec.Command("ip", args...).CombinedOutput() }
+
+func addHostRoutes(iface string, local net.IP, ips []net.IP) (*hostRoutes, error) {
 	r := &hostRoutes{iface: iface}
 	for _, ip := range ips {
-		dst := ip.String() + "/32"
-		if out, err := exec.Command("ip", "route", "replace", dst, "dev", iface).CombinedOutput(); err != nil {
+		bits := 32
+		if ip.To4() == nil {
+			bits = 128
+		}
+		dst := fmt.Sprintf("%s/%d", ip, bits)
+		if out, err := runIP("route", "replace", dst, "dev", iface); err != nil {
 			return r, fmt.Errorf("ip route replace %s dev %s: %v: %s", dst, iface, err, bytes.TrimSpace(out))
 		}
 		r.dst = append(r.dst, dst)
 	}
+	if local == nil || local.To4() != nil {
+		return r, nil
+	}
+	r.dropRules() // left by a daemon that was killed
+	if out, err := runIP("-6", "route", "replace", "default", "dev", iface, "table", imsTable); err != nil {
+		return r, fmt.Errorf("ip -6 route replace default dev %s table %s: %v: %s", iface, imsTable, err, bytes.TrimSpace(out))
+	}
+	r.table = true
+	from := local.String() + "/128"
+	if out, err := runIP("-6", "rule", "add", "from", from, "lookup", imsTable, "pref", imsRulePref); err != nil {
+		return r, fmt.Errorf("ip -6 rule add from %s lookup %s: %v: %s", from, imsTable, err, bytes.TrimSpace(out))
+	}
+	r.rule = true
 	return r, nil
+}
+
+// dropRules removes every rule of the IMS priority.
+func (r *hostRoutes) dropRules() {
+	for i := 0; i < 8; i++ {
+		if _, err := runIP("-6", "rule", "del", "pref", imsRulePref); err != nil {
+			return
+		}
+	}
 }
 
 func (r *hostRoutes) remove() {
@@ -696,7 +763,13 @@ func (r *hostRoutes) remove() {
 		return
 	}
 	for _, dst := range r.dst {
-		_ = exec.Command("ip", "route", "del", dst, "dev", r.iface).Run()
+		_, _ = runIP("route", "del", dst, "dev", r.iface)
+	}
+	if r.rule {
+		r.dropRules()
+	}
+	if r.table {
+		_, _ = runIP("-6", "route", "flush", "table", imsTable)
 	}
 }
 

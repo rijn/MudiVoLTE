@@ -23,6 +23,7 @@ the operator's side, `198.51.100.x` for ours.
    - 4.3 [Media (RTP, AMR-WB, G.722, G.711, DTMF)](#43-media-rtp-amr-wb-g722-g711-dtmf)
    - 4.4 [SMS over IP](#44-sms-over-ip)
    - 4.5 [SIP bridge for LAN phones (Mudi Wi-Fi)](#45-sip-bridge-for-lan-phones-mudi-wi-fi)
+   - 4.6 [The modem's own voice stack (voice=builtin)](#46-the-modems-own-voice-stack-voicebuiltin)
 5. [Known pitfalls](#5-known-pitfalls)
 6. [References](#6-references)
 
@@ -240,8 +241,10 @@ mudi-dsi-helper check
 
 `SUBSCRIPTION` is `1` or `2` (`0`: whichever subscription is the default for data), `PROFILE`
 is the number of the modem profile (1 to 255; see "Finding the IMS profile number" below),
-`FAMILY` is `ipv4v6` or `ipv4`. The daemon runs `mudi-dsi-helper 1 <profile> ipv4v6` and, when
-that call does not come up, `mudi-dsi-helper 1 <profile> ipv4`.
+`FAMILY` is `ipv4v6`, `ipv4` or `ipv6`. The daemon runs `mudi-dsi-helper 1 <profile> ipv4v6` and, when
+that call does not come up, `mudi-dsi-helper 1 <profile> ipv4`, then `ipv6` (an IMS APN that is
+IPv6 only). With `ims_family: "ipv6"` it asks for `ipv6` first, then `ipv4v6`; with `"ipv4"` it
+never asks for `ipv6`.
 
 The helper makes the calls that `dsi_netctrl_test` makes to create and start a legacy call, with the
 same arguments, in the same order. They were read off the code of the tool and of the library
@@ -252,7 +255,7 @@ same arguments, in the same order. They were read off the code of the tool and o
 | 1 | `dsi_set_modem_subs_id(subs)` | `1` | Not made for subscription `0`. Without it the call goes up on the SIM that carries the internet (the DDS subscription), which GL can move to the other SIM (§117, §118) |
 | 2 | `dsi_init(mode)` | `0` (`DSI_MODE_GENERAL`) | Returns before the library has heard from netmgrd |
 | 3 | `dsi_get_data_srvc_hndl(callback, user_data)` | | Returns `NULL` until the library is ready. The helper asks again every 200 ms, for up to 15 s; on the device the second request gets the handle |
-| 4 | `dsi_set_data_call_param(handle, 11, &value)` | `DSI_CALL_INFO_IP_VERSION`; `value.num_val` is `10` (IPv4v6) or `4` (IPv4) | 0 = accepted |
+| 4 | `dsi_set_data_call_param(handle, 11, &value)` | `DSI_CALL_INFO_IP_VERSION`; `value.num_val` is `10` (IPv4v6), `4` (IPv4) or `6` (IPv6) | 0 = accepted |
 | 5 | `dsi_set_data_call_param(handle, 1, &value)` | `DSI_CALL_INFO_UMTS_PROFILE_IDX`; `value.num_val` is the profile number | 0 = accepted |
 | 6 | `dsi_start_data_call(handle)` | | 0 = accepted; the outcome comes as an event |
 | 7 | `callback(handle, user_data, event, payload)` | `1` = `DSI_EVT_NET_IS_CONN`, `2` = `DSI_EVT_NET_NO_NET` | Runs on a thread of the library; the helper only passes the event number to its main loop |
@@ -344,14 +347,15 @@ step that failed (`blame` in `src/imsd/datacall.go`):
 | past `ready`, with a word about the call (`dsi_start_data_call` failed, `net_down`, no reply) | the network had its say; the other IP family is tried | `pdn-failed` | on the second in a row |
 | past `ready`, before or after `net_up`, also while the daemon waits for the address after it: a `stopping` the daemon did not ask for, or an exit without a word about the call | something on the router ended the call: a signal, `kill`, a crash | `helper-failed` | never |
 | `net_up`, then `net_down` | the network ended the call | `pdn-lost`; `pdn-failed` while the address has not come yet | after a visit to 3G, or on the second drop within 15 min (§87); `pdn-failed`: on the second in a row |
+| `net_up`, and CGCONTRDP lists the connection without the family `ims_family` asks for | a setting to change, not a failure of the network | `ims-family` | never |
 
 When both IP families fail, the session counts as `helper-failed` only when neither got as far as
-the network. `helper-unusable` and `helper-failed` never trigger a radio restart, and they do not
+the network. `helper-unusable`, `helper-failed` and `ims-family` never trigger a radio restart, and they do not
 count towards one either: the first refusal after them is a first, not a second. Restarting the
 radio cannot repair the router's side of the call and would interrupt the internet (§131).
 
 "In a row" counts the failures the radio or the network had a say in (every end but
-`helper-unusable` and `helper-failed`) since the last registration or radio restart: either one
+`helper-unusable`, `helper-failed` and `ims-family`) since the last registration or radio restart: either one
 starts the count anew, and so does a session that ran for 30 minutes. After a radio restart it
 takes two more such failures for the next one, never more than 3 restarts an hour. A session
 that ends with `rat-fallback` or `registration-failed` restarts the radio at once.
@@ -428,6 +432,29 @@ Fields per TS 27.007 §10.1.23:
 **⚠️ Trap (§75):** the gateway is empty, and the P-CSCFs come AFTER the two DNS addresses — the parser must
 count by position, not by content.
 Code: `parseCGCONTRDP` in `src/imsd/pdn.go` (fields 8 and 9 = P-CSCF).
+
+**IPv6.** An IPv4v6 connection is reported as two lines, one per family; an IMS APN that is IPv6
+only gives the IPv6 line alone. With `AT+CGPIAF` at its default (`0,0,0,0`) the modem writes IPv6
+as 16 dot-separated decimal bytes, the address field possibly followed by 16 more bytes of the
+mask (`32.1.13.184.0.2.0.0.0.0.0.0.0.0.0.7.255.255…`); with `AT+CGPIAF=1` in colon notation, the
+mask after a space (`2001:DB8:2:0:0:0:0:7 FFFF:FFFF:FFFF:FFFF:0:0:0:0`) or as `/64` (TS 27.007
+§10.1.31). `parseCGCONTRDP` reads both families; `discoverPDN` takes IPv4 when the connection has
+it and IPv6 otherwise, with P-CSCFs of the same family (`ims_family` forces one, and a family the
+connection does not have ends the session as `ims-family`).
+
+The IPv6 address on `rmnet_dataN` is taken only once duplicate address detection is over (not
+`tentative` in `/proc/net/if_inet6`): a socket cannot bind to it before, and the first REGISTER
+would fail on every P-CSCF. An IPv6 PDN owns a /64: when the interface carries an address of that
+/64 other than the one CGCONTRDP shows (the host chose its own interface identifier), that one is
+used. Without an address from CGCONTRDP the interfaces with a default route of either family
+belong to the internet and are skipped.
+
+Routes for IMS: a host route to each P-CSCF through the IMS interface (`/32`, or `/128` for IPv6;
+`/32` after an IPv6 address would be a 32-bit prefix, a whole /32 of the operator). For IPv4 that is
+enough: the RTP socket is bound to the IMS interface (`SO_BINDTODEVICE`), and the kernel sends to an
+SBC that has no route through it all the same. IPv6 does not (`ENETUNREACH`), so over IPv6 a rule
+sends everything from the IMS address through the IMS interface: `ip -6 rule add from <UE>/128
+lookup 7090 pref 4990` with `default dev rmnet_dataN` in table 7090, removed with the session.
 
 IMS interface: `rmnet_data*` with the address from field 4 of CGCONTRDP.  
 **⚠️ Trap (§87):** the `rmnet_dataN` numbers of the internet PDN and the IMS PDN may swap
@@ -1402,7 +1429,7 @@ QR code on the Mudi screen: `/dev/fb0` RGB565, with `gl_screen` stopped (§90).
 - SRTP only with SDES keys over TLS: no DTLS-SRTP, no ZRTP, no SRTCP. Linphone does not check the
   router's self-signed certificate, so TLS protects against listening, not against an active
   impostor on the Wi-Fi.
-- No IPv6.
+- No IPv6 between the router and the phones (the IMS side can be IPv6).
 - Early media from the network is not passed to the phone (§84).
 - iOS: Linphone stops when the app goes to the background (~5 s, §85). Incoming calls reach it
   through a push (above), with a linphone.org account set; without one, only while the app is open.
@@ -1412,6 +1439,158 @@ QR code on the Mudi screen: `/dev/fb0` RGB565, with `gl_screen` stopped (§90).
 - UDP limit of 1300 bytes: the response to REGISTER includes only the phone's own Contact, plus other contacts while
   the response stays ≤1300 bytes (TCP has no limit). RFC 3261 §10.3 says `SHOULD`. Otherwise Linphone does not
   get the 200 OK over UDP and retransmits per Timer E (§90).
+
+### 4.6 The modem's own voice stack (voice=builtin)
+
+With `voice: "builtin"` the modem keeps its own IMS client (`AT+QCFG="ims"` = `1,1`,
+`AT+QCALLCFG="voice_disable"` = `2`) and registers by itself. The daemon does not register; it
+drives the modem's calls with AT commands and moves PCM between the modem's audio processor and
+the bridge to the phones (4.5). Code: `src/imsd/modemline.go`, `src/imsd/builtin.go`,
+`src/imsd/dspvoice/`, `src/diag-helper/`, `src/kmod/`. Tested on GL 4.10.4 with the RG650V-EU.
+
+```
+ Linphone ── SIP, RTP ──> mudi-imsd ── AT (ubus proxy): ATD, ATA, ATH, AT+CLCC, AT+VTS ──> modem
+                              │
+                              ├── GPR over rpmsg "modem_apps": a voice graph of its own ──> audio DSP
+                              ├── shared memory: PCM frames, lent to the modem by mudi_voicemem
+                              └── mudi-diag-helper (libdiag): the call's codec and frame timing
+```
+
+#### Calls
+
+- The call list is `AT+CLCC`, read every 500 ms. The modem always lists data-mode rows
+  (`+CLCC: 1,1,0,1,0,"",128`); only rows of mode `0` are voice calls.
+- Every call of the line is tied to its row by the index (`<idx>`, the first field): a call
+  waiting (a second incoming call, state `5`) keeps the list non-empty, so "the list is empty"
+  and "the first row" say nothing about the line's own call.
+- Incoming: a row with direction `1` and state `4` (or `5`). Answer: `ATA`. Reject and hang up:
+  `ATH`; the network shows the caller "busy", whatever reason the bridge had. With another call
+  listed, `ATH` would end that one too: then `AT+CHLD=1<idx>` releases this call alone
+  (falling back to `ATH`).
+- A second incoming call while the line is busy goes to the call manager at once, which turns it
+  away ("busy", a missed call `line-busy`), as the daemon's own stack answers a second INVITE with
+  `600`: `AT+CHLD=1<idx>`, falling back to `AT+CHLD=0` (user-determined busy for a waiting call).
+  Neither is tested live yet. A call turned away that the modem still lists once the line is
+  free is hung up with `ATH`.
+- Outgoing: `ATD<number>;`. The call shows up in the list only after a moment: an empty list
+  right after `ATD` is no end of the call. States `2` (dialling), `3` (alerting), `0` (active).
+  A call that never shows up within 15 s, or leaves the list before it is active, is hung up
+  with `ATH` all the same. The dial's call is the first outgoing row after `ATD`; `ATD` goes out
+  only while the modem lists no voice call at all (the line answers `486` otherwise), and only
+  while a session watches the list (`503` between sessions, while the modem registers). Once `ATD`
+  has gone out, any way out of the dial but the answer hangs up, also when the phone cancelled
+  meanwhile.
+- The far end hung up: the call leaves the list (once for an incoming call, twice in a row for
+  an outgoing one).
+- DTMF: `AT+VTS=<digit>`, one command per digit.
+- A call no one carries on an idle line (an `ATH` that failed twice, a dial given up on just as
+  the modem took it) is hung up after three readings of the list, then every 10 s while it stays.
+
+#### The audio DSP
+
+Linux reaches the modem's audio DSP over the rpmsg channel `modem_apps`
+(`/sys/bus/rpmsg/devices/4080000.remoteproc-mss:glink-edge.modem_apps.-1.-1`), which nothing on the
+firmware owns: the daemon binds `rpmsg_chrdev` to it for one call (`driver_override`, `bind`) and
+releases it afterwards. Packets are GPR (header of 6 words: version and size, domains, source
+port, destination port, token, opcode), at most 512 bytes; source domain 3, destination domain 2,
+source port `0x7C600000 | pid`. The graph manager (APM) is port 1; replies carry the token.
+
+The graph is the daemon's own, made of the modem's native voice modules, with instance ids in the
+range `0x7D000000`–`0x7DFFFFFF` so that nothing in it can address the modem's own graphs:
+
+| Path | Modules |
+|---|---|
+| Uplink | write endpoint `0x07001000` → rate-adapted timer `0x07001041` → CTM `0x07001089` → LTE TTY `0x07001095` → encoder `0x07001008` → mailbox `0x07001056` |
+| Downlink | mailbox `0x07001057` → decoder `0x07001009` → LTE TTY `0x07001096` → CTM `0x07001088` → 1x `0x07001074` → timer `0x07001041` → read endpoint `0x07001001` |
+
+Six subgraphs: the codec chains and the mailboxes in two containers, the endpoints and timers in
+two more. Every subgraph carries the voice system id of the subscription as property
+`0x080010CC` (`0x11C05000` for SIM 1, `0x11DC5000` for SIM 2): that is what ties the graph to the
+modem's call. Stream tags go to the voice manager (port 4) as parameter `0x08001162`.
+`dspvoice/graph.go` builds the whole `GRAPH_OPEN` list; its test compares it byte for byte with the
+one of a session that carried a call.
+
+Order for one call:
+
+1. `GET_SPF_STATE` → `1`.
+2. Allocate the buffer (28 KiB) from `/dev/dma_heap/qcom,audio`, lend it to the modem
+   (`VOICEMEM_LEND`, below), `SHARED_MEM_MAP_REGIONS` (pool 3) → a handle.
+3. Write the graph's parameter list to the buffer (a page of its own: the manager reads it until
+   `CLOSE`) and send `GRAPH_OPEN` out of band. Read the error word of each parameter back: all
+   zero.
+4. `SET_CFG` frame duration 20 ms on both timers; `GET_CFG` `0x08001085` on each mailbox must name
+   its timer.
+5. Answer or dial (above). The graph has to be open before.
+6. Learn the codec and the frame timing from the modem's diagnostic messages (below).
+7. `SET_CFG` the media format of the timers and the write endpoint at the codec's rate (8000 Hz for
+   AMR-NB, 16000 Hz for AMR-WB), then `PREPARE` and `START` on all six subgraphs. A graph prepared
+   at another rate carries silence.
+8. Every 20 ms one `WRITE` to the write endpoint (eight slots in turn) with metadata "time to
+   render" `0x0A00103C`: the time the vocoder is to take the frame, on its 20 ms grid, 60 ms ahead
+   of the CPU's virtual counter (`cntvct_el0`). Eight `READ`s stay queued on the read endpoint; a
+   filled one is queued again. The tracking event `0x0300100C` with status 1 and the uplink
+   mailbox as consumer means the frame was delivered.
+9. After the call: `CLOSE`, `SHARED_MEM_UNMAP_REGIONS`, take the buffer back (`VOICEMEM_RECLAIM`),
+   unbind the channel. Each step only after the one before was confirmed.
+
+#### Shared memory
+
+The hypervisor decides who may touch a page. A buffer the DSP is told about has to be assigned to
+the modem (VM 15) as well as to Linux (VM 3) first: without that, `SHARED_MEM_MAP_REGIONS` is still
+accepted, but `GRAPH_OPEN` with the buffer restarts the whole router. The kernel exports
+`hyp_assign_phys`, and the device tree names the audio region (`qcom,msm-audio-ion-cma`,
+`qcom,scm-mp-enabled`, `memory-region` → `audio_heap_region@88b00000`, 4 MiB); the firmware has no
+driver that would make the assignment, and userspace cannot learn a page's physical address
+(`/proc/self/pagemap` gives 0 for this heap). `mudi_voicemem` (`/dev/mudi-voicemem`, GPL-2.0) does
+both:
+
+- `VOICEMEM_LEND` (`_IOWR('V', 1, {s32 fd; u32 0; u64 address; u64 size})`): takes a dma-buf that
+  is one contiguous piece inside the audio region, assigns it to the modem and Linux, and returns
+  its physical address.
+- `VOICEMEM_RECLAIM` (`_IO('V', 2)`): assigns it back to Linux alone. Only after the DSP unmapped
+  it.
+- A file closed with its buffer still lent does not reclaim it: the DSP may still write there. The
+  buffer stays with the module, counted in `/sys/module/mudi_voicemem/parameters/stranded`, and the
+  daemon takes no calls until the router restarts.
+
+The module is built for the firmware's kernel (5.15.170-perf, no module signatures or symbol
+versions): `scripts/build-kmod.sh`.
+
+#### Codec and frame timing
+
+The modem tells the codec of a call and the position of the vocoder's 20 ms frames only in debug
+messages of its voice services. `mudi-diag-helper` loads the firmware's `libdiag.so.1`, switches
+it to callback mode, sets the message mask of subsystem 17 to 6 (and turns the audio graph
+messages, subsystem 8500, and the audio log items off), and prints the messages whose ids it was
+given as JSON lines; a `drain` line on its stdin makes the modem send what it holds back. Closing
+its stdin turns the masks off again.
+
+Message ids belong to one modem firmware; the daemon recognises the firmware by the SHA-256 of
+`/firmware/image/pinnacles/qdsp6m.qdb` (`dspvoice/profile.go`, RG650V-EU and RG650V-NA):
+
+| Message | Arguments | Meaning |
+|---|---|---|
+| media (EU `0xd9eea68c`) | 1 | `0x10FC7` AMR-WB (16 kHz), `0x10FC6` AMR-NB (8 kHz) |
+| timing with the voice system id (EU `0xd9eecf80` and four more) | 6: session, vsid, mode, tx, rx, cycle in µs | the low 32 bits of the uplink and downlink frame times; mode `0` and cycle `20000` only |
+| timing without it (EU `0xd9eea3f8`, `0xd9eea2e4`, `0xd9eea47c`) | 4 or 6: tx, rx, mode, cycle in ms, … | the same, used until a message with the call's vsid arrives |
+
+After the answer the daemon drains twice and waits until both are known, at least 1 s has passed
+and the codec has not changed for 400 ms (the network may switch it at the answer). On a live
+call they arrived 0.2–1.2 s after `ATA`.
+
+#### Pitfalls of this mode
+
+- Binding a graph to the call by `SET_CFG` of the voice system id during the call merges it into
+  the modem's own session, which then dies; the binding has to be the subgraph property, set in
+  `GRAPH_OPEN` before the call is answered.
+- A buffer not assigned to the modem restarts the router at `GRAPH_OPEN` (above).
+- `/dev/aud_pasthru_modem` (the audio packet driver) is no substitute for the rpmsg channel: its
+  `SHARED_MEM_UNMAP_REGIONS` never succeeds, so every mapping lives until a reboot.
+- A codec change in the middle of a call is not followed: the stream stays at the first rate.
+- The graph is not safe for concurrent use, and after `Close` it has no channel and no buffer: the
+  end of a call closes it only after `Start` and the stream are done with it. An open that failed
+  with a cleanup the DSP did not confirm stops the line until the router restarts, like a failed
+  `Close`; so does a module that reports a stranded buffer before any open.
 
 ---
 

@@ -1,0 +1,8 @@
+# Shell scripts, configs and sources run on the router as they are: LF only,
+# whatever the checkout's platform (Git for Windows converts to CRLF).
+* text=auto eol=lf
+*.png binary
+*.raw binary
+*.g722 binary
+*.ko binary
+*.ipk binary

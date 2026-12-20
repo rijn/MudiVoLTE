@@ -12,6 +12,7 @@
 #   mudi-volte start | stop | restart
 #   mudi-volte modem [status | builtin [-y] [--detach]]
 #   mudi-volte uninstall [-y] [--keep-config]
+#   mudi-volte report [LINES]
 #   mudi-volte version
 
 VERSION=@VERSION@
@@ -40,7 +41,7 @@ die() {
 }
 
 usage() {
-	sed -n '2,14s/^# \{0,1\}//p' "$0"
+	sed -n '2,15s/^# \{0,1\}//p' "$0"
 	exit "${1:-0}"
 }
 
@@ -356,6 +357,24 @@ country_code() {
 	334) echo 52 ;; 400) echo 994 ;; 401) echo 7 ;; 404 | 405) echo 91 ;; 424) echo 971 ;;
 	425) echo 972 ;; 440 | 441) echo 81 ;; 450) echo 82 ;; 460) echo 86 ;; 505) echo 61 ;;
 	520) echo 66 ;; 525) echo 65 ;; 530) echo 64 ;; 722) echo 54 ;; 724) echo 55 ;;
+	212) echo 377 ;; 213) echo 376 ;; 266) echo 350 ;; 288) echo 298 ;; 290) echo 299 ;;
+	292) echo 378 ;; 295) echo 423 ;; 406) echo 91 ;;
+	330 | 338 | 342 | 344 | 346 | 348 | 350 | 352 | 356 | 358 | 360 | 364 | 365 | 366 | 370 | 374 | 376) echo 1 ;;
+	363) echo 297 ;; 368) echo 53 ;; 372) echo 509 ;;
+	702) echo 501 ;; 704) echo 502 ;; 706) echo 503 ;; 708) echo 504 ;; 710) echo 505 ;;
+	712) echo 506 ;; 714) echo 507 ;; 716) echo 51 ;; 730) echo 56 ;; 732) echo 57 ;;
+	734) echo 58 ;; 736) echo 591 ;; 738) echo 592 ;; 740) echo 593 ;; 744) echo 595 ;;
+	746) echo 597 ;; 748) echo 598 ;;
+	410) echo 92 ;; 413) echo 94 ;; 414) echo 95 ;; 415) echo 961 ;; 416) echo 962 ;;
+	417) echo 963 ;; 418) echo 964 ;; 419) echo 965 ;; 420) echo 966 ;; 421) echo 967 ;;
+	422) echo 968 ;; 426) echo 973 ;; 427) echo 974 ;; 428) echo 976 ;; 429) echo 977 ;;
+	432) echo 98 ;; 434) echo 998 ;; 436) echo 992 ;; 437) echo 996 ;; 438) echo 993 ;;
+	452) echo 84 ;; 454) echo 852 ;; 455) echo 853 ;; 456) echo 855 ;; 457) echo 856 ;;
+	466) echo 886 ;; 470) echo 880 ;; 472) echo 960 ;; 502) echo 60 ;; 510) echo 62 ;;
+	514) echo 670 ;; 515) echo 63 ;; 528) echo 673 ;;
+	602) echo 20 ;; 603) echo 213 ;; 604) echo 212 ;; 605) echo 216 ;; 606) echo 218 ;;
+	620) echo 233 ;; 621) echo 234 ;; 639) echo 254 ;; 640) echo 255 ;; 641) echo 256 ;;
+	655) echo 27 ;;
 	esac
 }
 
@@ -702,6 +721,73 @@ cmd_phone() {
 
 # --- commands ---
 
+# The modem's own voice as voice=builtin needs it (docs/PROTOCOLS.md, the
+# table "Modem operating modes", and §4.6): IMS forced on, voice on, voice
+# over IMS with CS as fallback, voice centric. A new Mudi has its voice off
+# (ims 0, voice_disable 3): giving back the values from before setup is no
+# way to this mode.
+BUILTIN_IMS=1
+BUILTIN_VOICE_DISABLE=2
+BUILTIN_VOICE_DOMAIN=3
+BUILTIN_UE_USAGE=0
+
+# builtin_switch: give the modem its own VoLTE for voice=builtin and run the
+# service. Values that differ are written, every one or none (the ones from
+# before are saved first, for an uninstall), and the router restarts: the
+# modem takes them only then. With nothing to write the service (re)starts.
+# The caller declares undo and made_orig (setup_failed).
+builtin_switch() {
+	local mode vd vdom ue p why
+	# Before the modem changes: a module built for another kernel, an unknown
+	# modem firmware or a package without the builtin parts would leave the
+	# router restarted into a mode with no calls.
+	why=$($IMSD builtin-check 2>&1 >/dev/null) ||
+		die "voice=builtin cannot run on this router: ${why:-the check failed}. Nothing was changed; 'uci delete mudi-volte.main.voice && uci commit mudi-volte && mudi-volte setup' sets up the line the usual way"
+	mode=$(ims_mode)
+	[ -n "$mode" ] || die "the modem is not answering; nothing was changed"
+	vd=$(voice_disable) vdom=$(voice_domain) ue=$(ue_usage)
+	if [ "$mode" = "$BUILTIN_IMS" ] && [ "$vd" = "$BUILTIN_VOICE_DISABLE" ] &&
+		[ "$vdom" = "$BUILTIN_VOICE_DOMAIN" ] && [ "$ue" = "$BUILTIN_UE_USAGE" ]; then
+		say "The modem has its own VoLTE on, as voice=builtin needs."
+		power_saving_off
+		uci set mudi-volte.main.enabled=1
+		uci commit mudi-volte
+		restart_service
+		wait_registered 180
+		$IMSD status "$STATE"
+		for p in $(phone_users); do say "Phone \"$p\" is set up: 'mudi-volte phone show $p' prints its QR code."; done
+		return 0
+	fi
+	cat <<MSG
+
+voice=builtin: the modem's own VoLTE client handles the calls, and this router
+carries their audio to the phones. The modem gets the settings for that now
+('mudi-volte uninstall' restores the ones from before), and the router
+restarts once: Wi-Fi and the internet are down for 2-3 minutes.
+MSG
+	ask "Switch the modem and restart the router now?" Y || die "cancelled; nothing in the modem was changed"
+	[ -s "$ORIG" ] || made_orig=1
+	save_orig
+	{ [ "$mode" = "$BUILTIN_IMS" ] || set_value ims 'QCFG="ims"' "$BUILTIN_IMS" "$mode"; } &&
+		{ [ "$vd" = "$BUILTIN_VOICE_DISABLE" ] || set_value voice_disable 'QCALLCFG="voice_disable"' "$BUILTIN_VOICE_DISABLE" "$vd"; } &&
+		{ [ "$ue" = "$BUILTIN_UE_USAGE" ] || set_value ue_usage_setting 'QNWPREFCFG="ue_usage_setting"' "$BUILTIN_UE_USAGE" "$ue"; } &&
+		{ [ "$vdom" = "$BUILTIN_VOICE_DOMAIN" ] || set_value voice_domain 'QNWPREFCFG="voice_domain"' "$BUILTIN_VOICE_DOMAIN" "$vdom"; } ||
+		setup_failed
+	power_saving_off
+	uci set mudi-volte.main.enabled=1
+	uci commit mudi-volte
+	$INIT enable
+	cat <<MSG
+
+Restarting now. Reconnect to the router's Wi-Fi in 2-3 minutes, then connect
+your phone by scanning its QR code in Linphone (the web page, or
+'mudi-volte phone show $(phone_users | head -n 1)').
+
+Is it online? mudi-volte status
+MSG
+	restart_router
+}
+
 cmd_setup() {
 	local lte_only=0 phone=phone imsi mcc oper cc mode undo='' made_orig=0
 	case " $* " in
@@ -737,6 +823,18 @@ cmd_setup() {
 
 	mkdir -p "$DATA"
 	chmod 700 "$DATA"
+
+	# voice=builtin: the modem's own VoLTE client and voice, the daemon on top.
+	if [ "$(uci -q get mudi-volte.main.voice)" = builtin ]; then
+		[ -n "$(phone_users)" ] || phone_add "$phone"
+		[ -n "$(uci -q get mudi-volte.main.country)" ] || {
+			cc=$(country_code "$mcc")
+			[ -n "$cc" ] && uci set "mudi-volte.main.country=$cc"
+		}
+		uci commit mudi-volte
+		builtin_switch
+		return 0
+	fi
 	[ -n "$(phone_users)" ] || phone_add "$phone"
 	if [ -z "$(uci -q get mudi-volte.main.country)" ]; then
 		cc=$(country_code "$mcc")
@@ -823,7 +921,18 @@ cmd_status() {
 	case "$(ims_mode)" in
 	2) say "Modem:   External VoLTE mode" ;;
 	'') say "Modem:   not answering" ;;
-	*) say "Modem:   built-in VoLTE mode: calls cannot reach this router (run 'mudi-volte setup')" ;;
+	*)
+		local voice_cfg mode vd
+		voice_cfg=$(uci -q get mudi-volte.main.voice)
+		mode=$(ims_mode) vd=$(voice_disable)
+		if [ "$voice_cfg" != builtin ]; then
+			say "Modem:   built-in VoLTE mode: calls cannot reach this router (run 'mudi-volte setup')"
+		elif [ "$mode" = "$BUILTIN_IMS" ] && [ "$vd" = "$BUILTIN_VOICE_DISABLE" ]; then
+			say "Modem:   Built-in VoLTE mode (voice=builtin)"
+		else
+			say "Modem:   its own VoLTE is not on (IMS mode ${mode:-?}, voice_disable ${vd:-?}): run 'mudi-volte setup'"
+		fi
+		;;
 	esac
 	n=$(grep -c . "$MISSED" 2>/dev/null)
 	[ "${n:-0}" -gt 0 ] && say "Missed:  $n call(s): mudi-volte missed"
@@ -941,7 +1050,16 @@ cmd_modem() {
 			;;
 		esac
 		[ "${2:-}" = -y ] && YES=1
-		restore_builtin
+		local voice_cfg undo='' made_orig=0
+		voice_cfg=$(uci -q get mudi-volte.main.voice)
+		if [ "$voice_cfg" = builtin ]; then
+			# The line runs on the modem's own voice: switching to it keeps
+			# the service, and the values are those the line needs, not the
+			# ones from before setup (a new Mudi has its voice off).
+			builtin_switch
+		else
+			restore_builtin
+		fi
 		;;
 	*) die "usage: mudi-volte modem [status | builtin]" ;;
 	esac
@@ -1065,6 +1183,67 @@ cmd_uninstall() {
 	restore_builtin remove
 }
 
+# --- report ---
+
+# report_mask: what may not leave the router leaves the report as a mark:
+# numbers of 7 digits and more (phone numbers, the IMSI, the IMEI and the
+# identities made of the IMSI), long hex and tokens (push tokens, nonces,
+# keys), the push login, and the phone names, which become phone1, phone2...
+report_mask() {
+	local script='' n=0 p login
+	for p in $(phone_users); do
+		n=$((n + 1))
+		script="${script}s/\b${p}\b/phone${n}/g;"
+	done
+	login=$(uci -q get mudi-volte.main.push_login)
+	[ -n "$login" ] && script="${script}s/\b${login}\b/<push-login>/g;"
+	sed -E "${script}"'s/[A-Za-z0-9_+\/=-]{40,}/<token>/g; s/[0-9a-fA-F]{24,}/<hex>/g; s/\+?[0-9]{7,}/<number>/g'
+}
+
+# report_cell: the radio and band of the serving cell, without cell IDs.
+report_cell() {
+	at 'AT+QENG="servingcell"' | tr -d '"\r' | awk -F, '
+		/\+QENG:/ {
+			for (i = 1; i <= NF; i++) {
+				f = $i; sub(/^ *\+QENG: */, "", f)
+				if (f == "LTE") printf "LTE %s band %s; ", $(i + 1), $(i + 7)
+				else if (f == "NR5G-NSA") printf "NR5G-NSA band %s; ", $(i + 8)
+				else if (f == "NR5G-SA") printf "NR5G-SA %s band %s; ", $(i + 1), $(i + 9)
+				else if (f == "WCDMA" || f == "GSM") printf "%s; ", f
+			}
+		}' | sed 's/; $//'
+}
+
+# cmd_report [LINES]: everything an issue needs, with nothing private in it.
+cmd_report() {
+	local lines=${1:-150} imsi o v
+	case "$lines" in *[!0-9]* | '') die "usage: mudi-volte report [LINES]" ;; esac
+	imsi=$(at 'AT+CIMI' | grep -oE '[0-9]{15}' | head -n 1)
+	{
+		say "== mudi-volte report, $(date -u '+%Y-%m-%d %H:%M UTC')"
+		say "Package:   mudi-volte $VERSION (daemon $($IMSD version 2>/dev/null))"
+		say "Firmware:  GL $(cat /etc/glversion 2>/dev/null || echo '?'), kernel $(uname -r), $(cat /tmp/sysinfo/model 2>/dev/null || echo '?')"
+		say "Modem:     $(at 'AT+QGMR' | grep -v -e '^AT' -e OK -e QUIMSUB | tr -d '\r' | grep . | head -n 1)"
+		say "SIM:       MCC/MNC $(printf '%s' "$imsi" | cut -c1-3)/$(printf '%s' "$imsi" | cut -c4-6) (from the IMSI; the MNC may have 2 digits), operator $(at 'AT+COPS?' | sed -n 's/.*+COPS: [0-9],[0-9],"\([^"]*\)".*/\1/p' | head -n 1)"
+		say "Cell:      $(report_cell)"
+		say "Modem mode: ims $(ims_mode), voice_disable $(voice_disable), voice_domain $(voice_domain), ue_usage $(ue_usage), mode_pref $(mode_pref), SMS over IMS $(at 'AT+CASIMS?' | sed -n 's/.*+CASIMS: *\([0-9]\).*/\1/p' | head -n 1)"
+		say "Settings:"
+		for o in enabled voice ims_family ims_apn ims_profile ims_sms pcscf pcscf_port ipsec_tool ipsec_offers net_codecs domain incoming country codecs sms encryption plain ring_sec log_level; do
+			v=$(uci -q get "mudi-volte.main.$o") && say "  $o=$v"
+		done
+		say "  phones=$(phone_users | wc -l), pushes=$([ -n "$(uci -q get mudi-volte.main.push_login)" ] && echo on || echo off)"
+		say ""
+		say "== mudi-volte status"
+		cmd_status 2>&1
+		say ""
+		say "== mudi-volte logs (last $lines lines)"
+		if [ -f "$LOG" ]; then cat "$LOG.1" "$LOG" 2>/dev/null | tail -n "$lines"; else logread -e mudi-imsd | tail -n "$lines"; fi
+	} | report_mask
+	say ""
+	say "Read it before you paste it into an issue: numbers, the IMSI, the IMEI and"
+	say "tokens show as <number>, <hex> and <token>, phone names as phone1, phone2."
+}
+
 case "${1:-}" in
 setup)
 	shift
@@ -1114,6 +1293,10 @@ package-removal) restore_builtin package ;;
 detached)
 	shift
 	detached "$@"
+	;;
+report)
+	shift
+	cmd_report "$@"
 	;;
 version) say "mudi-volte $VERSION (daemon $($IMSD version 2>/dev/null))" ;;
 -h | --help | help | '') usage ;;

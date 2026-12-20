@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"strconv"
@@ -158,13 +159,17 @@ type ipsecPorts struct {
 	spiC, spiS   uint32
 }
 
+// testHost is the address of both the UE and the fake network: IPv4
+// loopback, or IPv6 for TestOverIPv6.
+var testHost = netip.MustParseAddr("127.0.0.1")
+
 func newFakePCSCF(t *testing.T) *fakePCSCF {
 	f := &fakePCSCF{t: t, sas: map[uint16]bool{}}
 	var err error
-	if f.plain, err = sipnet.Listen(netip.MustParseAddrPort("127.0.0.1:0"), f.onPlain, nil); err != nil {
+	if f.plain, err = sipnet.Listen(netip.AddrPortFrom(testHost, 0), f.onPlain, nil); err != nil {
 		t.Fatal(err)
 	}
-	if f.prt, err = sipnet.Listen(netip.MustParseAddrPort("127.0.0.1:0"), f.onProtected, nil); err != nil {
+	if f.prt, err = sipnet.Listen(netip.AddrPortFrom(testHost, 0), f.onProtected, nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { f.plain.Close(); f.prt.Close() })
@@ -420,7 +425,7 @@ func newClient(t *testing.T, f *fakePCSCF, s sim.Authenticator, r *fakeRunner) *
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	c, err := New(Config{
 		IMPI: impi, IMPU: impu, Domain: domain, IMEI: "350000000000001",
-		UEAddr: netip.MustParseAddr("127.0.0.1"), PCSCF: f.plain.Addr(),
+		UEAddr: testHost, PCSCF: f.plain.Addr(),
 		PANI: "3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010100010000001", UserAgent: "volte-test",
 		IPsec: r, Log: log,
 	}, s, nil)
@@ -443,7 +448,7 @@ func TestRegisterLifecycle(t *testing.T) {
 	if b.Expires != time.Hour || len(b.ServiceRoutes) != 1 || len(b.AssociatedURIs) != 2 {
 		t.Fatalf("binding %+v", b)
 	}
-	if b.Preferred != "tel:+447700900001" || len(b.Routes) != 2 || !strings.HasPrefix(b.Routes[0], "<sip:127.0.0.1:") {
+	if b.Preferred != "tel:+447700900001" || len(b.Routes) != 2 || !strings.HasPrefix(b.Routes[0], "<sip:"+netip.AddrPortFrom(testHost, 0).String()[:len(netip.AddrPortFrom(testHost, 0).String())-1]) {
 		t.Fatalf("preferred %q routes %v", b.Preferred, b.Routes)
 	}
 	f.mu.Lock()
@@ -1264,4 +1269,29 @@ func TestIntervalTooBrief(t *testing.T) {
 		t.Fatalf("REGISTER requests of the refresh: %+v", regs[4:])
 	}
 	newOffer(t, regs[5], regs[3], regs[4])
+}
+
+// An operator whose IMS APN is IPv6 only: the same registration, refresh,
+// re-authentication and reg-event subscription over IPv6, where every
+// host:port has to carry brackets.
+func TestOverIPv6(t *testing.T) {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("no IPv6 loopback here:", err)
+	}
+	ln.Close()
+	old := testHost
+	testHost = netip.MustParseAddr("::1")
+	defer func() { testHost = old }()
+	for name, test := range map[string]func(*testing.T){
+		"lifecycle":           TestRegisterLifecycle,
+		"from scratch":        TestRegistrationFromScratch,
+		"refresh new SAs":     TestRefreshOffersNewSAs,
+		"refresh challenged":  TestRefreshWithChallenge,
+		"subscription":        TestSubscriptionRefresh,
+		"subscription failed": TestSubscriptionRetriesAfterFailure,
+		"run and deregister":  TestRunReconnectsAndDeregisters,
+	} {
+		t.Run(name, test)
+	}
 }

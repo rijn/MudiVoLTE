@@ -4,8 +4,12 @@
 #   install.sh                                   one-line installer for the router
 #   SHA256SUMS
 # The daemon comes from scripts/build-static.sh (static musl, AMR-WB linked in),
-# and so does mudi-dsi-helper (dynamic, for the firmware's musl); pass
-# MUDI_IMSD_BIN or MUDI_DSI_HELPER_BIN to package another binary.
+# and so do mudi-dsi-helper and mudi-diag-helper (dynamic, for the firmware's
+# musl); the kernel module mudi_voicemem.ko from scripts/build-kmod.sh. Pass
+# MUDI_IMSD_BIN, MUDI_DSI_HELPER_BIN, MUDI_DIAG_HELPER_BIN or MUDI_VOICEMEM_KO
+# to package another file. The line on the modem's own voice (voice=builtin)
+# needs the last two: a package without them is built only with
+# MUDI_NO_BUILTIN=1.
 # MUDI_VOLTE_BASE_URL is where install.sh downloads the .ipk from (the release
 # page of the hosting).
 set -eu
@@ -18,6 +22,8 @@ ipk=mudi-volte_${ver}_${arch}.ipk
 out=$root/dist
 bin=${MUDI_IMSD_BIN:-$root/build/static/mudi-imsd}
 helper=${MUDI_DSI_HELPER_BIN:-$root/build/static/mudi-dsi-helper}
+diag_helper=${MUDI_DIAG_HELPER_BIN:-$root/build/static/mudi-diag-helper}
+kmod=${MUDI_VOICEMEM_KO:-$root/build/static/mudi_voicemem.ko}
 base_url=${MUDI_VOLTE_BASE_URL:-https://github.com/xarvel/MudiVoLTE/releases/download/v$ver}
 # Reproducible archives: fixed timestamps, owners and order.
 epoch=${SOURCE_DATE_EPOCH:-$(date -d "$(stat -c %y "$pkg/VERSION")" +%s)}
@@ -47,6 +53,40 @@ case "$(file -b "$helper")" in
 	;;
 esac
 
+# Without the module and the diag helper the package installs, and setup with
+# voice=builtin then restarts the router into a line whose daemon fails on
+# insmod: they are left out only on purpose.
+license=PolyForm-Noncommercial-1.0.0
+if [ "${MUDI_NO_BUILTIN:-0}" = 1 ]; then
+	echo "MUDI_NO_BUILTIN=1: a package without voice=builtin (no mudi-diag-helper, no mudi_voicemem.ko)" >&2
+	diag_helper='' kmod=''
+else
+	[ -f "$kmod" ] || {
+		echo "no kernel module at $kmod: run scripts/build-kmod.sh first (or MUDI_NO_BUILTIN=1 for a package without voice=builtin)" >&2
+		exit 1
+	}
+	[ -x "$diag_helper" ] || {
+		echo "no diag helper at $diag_helper: run scripts/build-static.sh first (or MUDI_NO_BUILTIN=1 for a package without voice=builtin)" >&2
+		exit 1
+	}
+	# It loads the firmware's diag library, like the data call helper.
+	case "$(file -b "$diag_helper")" in
+	*ARM\ aarch64*dynamically\ linked,\ interpreter\ /lib/ld-musl-aarch64.so.1*) ;;
+	*)
+		echo "$diag_helper is not an aarch64 binary for the firmware's musl: $(file -b "$diag_helper")" >&2
+		exit 1
+		;;
+	esac
+	case "$(file -b "$kmod")" in
+	*ELF\ 64-bit\ LSB\ relocatable,\ ARM\ aarch64*) ;;
+	*)
+		echo "$kmod is not an aarch64 kernel module: $(file -b "$kmod")" >&2
+		exit 1
+		;;
+	esac
+	license="$license AND GPL-2.0-only"
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/data" "$work/control" "$out"
@@ -58,6 +98,15 @@ for f in "$work"/data/www/views/*.js; do
 done
 install -D -m 0755 "$bin" "$work/data/usr/sbin/mudi-imsd"
 install -D -m 0755 "$helper" "$work/data/usr/sbin/mudi-dsi-helper"
+if [ -n "$diag_helper" ]; then
+	install -D -m 0755 "$diag_helper" "$work/data/usr/sbin/mudi-diag-helper"
+fi
+if [ -n "$kmod" ]; then
+	install -D -m 0644 "$kmod" "$work/data/usr/lib/mudi-volte/mudi_voicemem.ko"
+	# The module is under GPL-2.0, not the package's license: its terms
+	# travel with it.
+	install -D -m 0644 "$root/src/kmod/LICENSE" "$work/data/usr/share/doc/mudi-volte/mudi_voicemem.LICENSE"
+fi
 sed -i "s/@VERSION@/$ver/" "$work/data/usr/sbin/mudi-volte"
 if [ -d "$pkg/licenses" ]; then
 	mkdir -p "$work/data/usr/share/doc/mudi-volte"
@@ -74,10 +123,12 @@ find "$work/data" -type f -exec chmod 0644 {} +
 chmod 0755 "$work/data/usr/sbin/mudi-imsd" "$work/data/usr/sbin/mudi-dsi-helper" \
 	"$work/data/usr/sbin/mudi-volte" "$work/data/etc/init.d/mudi-volte" \
 	"$work/data/usr/share/mudi-screen/apps/volte/app.sh"
+[ ! -f "$work/data/usr/sbin/mudi-diag-helper" ] || chmod 0755 "$work/data/usr/sbin/mudi-diag-helper"
 chmod 0600 "$work/data/etc/config/mudi-volte" # phones' SIP passwords end up here
 
 size=$(du -sk "$work/data" | cut -f1)
-sed -e "s/@VERSION@/$ver/" -e "s/@SIZE@/$((size * 1024))/" "$pkg/control/control.in" >"$work/control/control"
+sed -e "s/@VERSION@/$ver/" -e "s/@SIZE@/$((size * 1024))/" -e "s/@LICENSE@/$license/" \
+	"$pkg/control/control.in" >"$work/control/control"
 for f in conffiles postinst prerm postrm; do
 	cp "$pkg/control/$f" "$work/control/$f"
 done

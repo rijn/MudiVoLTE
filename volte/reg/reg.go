@@ -242,10 +242,53 @@ func (c *Client) nextCSeq() uint32 {
 	return c.cseq
 }
 
+// randPort picks a protected port below the kernel's ephemeral range
+// (32768 and up on Linux): the ports are announced before they are bound
+// (TS 33.203), and an outgoing connection must not take one meanwhile.
 func randPort() uint16 {
 	var b [2]byte
 	_, _ = rand.Read(b[:])
-	return 20000 + binary.BigEndian.Uint16(b[:])%40000
+	return 20000 + binary.BigEndian.Uint16(b[:])%12768
+}
+
+// sameContact tells whether a Contact value or a reginfo contact URI is
+// ours at hostport ("a.b.c.d:port" or "[v6]:port"). Addresses are compared
+// as addresses: an IPv6 one has many spellings (case, "::", leading zeros),
+// and RFC 5954 §4.1 compares them in binary because network elements
+// rewrite them. What does not parse as a URI is compared as text.
+func sameContact(v, hostport string) bool {
+	want, err := netip.ParseAddrPort(hostport)
+	if err != nil {
+		return strings.Contains(v, hostport)
+	}
+	if got, ok := uriHostPort(v); ok {
+		return got.Addr().Unmap() == want.Addr().Unmap() && got.Port() == want.Port()
+	}
+	return strings.Contains(v, hostport)
+}
+
+// uriHostPort reads host and port of a SIP URI, bare or in "<>" with
+// header parameters after it.
+func uriHostPort(v string) (netip.AddrPort, bool) {
+	u := v
+	if i := strings.IndexByte(u, '<'); i >= 0 {
+		u = u[i+1:]
+		if j := strings.IndexByte(u, '>'); j >= 0 {
+			u = u[:j]
+		}
+	}
+	u = strings.TrimSpace(u)
+	if i := strings.IndexByte(u, ':'); i >= 0 && (strings.EqualFold(u[:i], "sip") || strings.EqualFold(u[:i], "sips")) {
+		u = u[i+1:]
+	}
+	if i := strings.LastIndexByte(u, '@'); i >= 0 {
+		u = u[i+1:]
+	}
+	if i := strings.IndexAny(u, ";?>"); i >= 0 {
+		u = u[:i]
+	}
+	ap, err := netip.ParseAddrPort(u)
+	return ap, err == nil
 }
 
 // errTooBrief is a 423 that named a longer interval: the next attempt asks
@@ -738,7 +781,7 @@ func granted(res *sip.Response, hostport string, asked time.Duration) (time.Dura
 	}
 	// Our own Contact's expires wins.
 	for _, v := range sipnet.ListValues(res, "Contact") {
-		if !strings.Contains(v, hostport) {
+		if !sameContact(v, hostport) {
 			continue
 		}
 		for _, p := range strings.Split(v, ";") {

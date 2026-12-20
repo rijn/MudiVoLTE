@@ -4,6 +4,54 @@ Notable changes to MudiVoLTE. The version is in `package/VERSION`; the
 packages and their checksums are on the
 [releases page](https://github.com/xarvel/MudiVoLTE/releases).
 
+## 0.3.0 (2026-12-20)
+
+- A second way to carry the line, on the modem's own voice stack
+  (`voice=builtin`, experimental): the modem registers with IMS itself, the
+  service drives its calls with AT commands and moves the sound through a
+  voice graph of its own in the modem's audio processor. The phones,
+  encryption, pushes and SMS work as before. It needs the new kernel module
+  `mudi_voicemem` (GPL-2.0, `src/kmod/`, built with `scripts/build-kmod.sh`
+  for the firmware's kernel) and the new `mudi-diag-helper`. Tested on GL
+  4.10.4 with incoming and outgoing calls in AMR-WB and AMR-NB, hangup from
+  either side, rejection while ringing and DTMF. A second caller during a
+  call is turned away as busy and listed among the missed calls. See "The
+  modem's own voice stack" in the README and section 4.6 of
+  `docs/PROTOCOLS.md`.
+- IMS over IPv6 for operators whose IMS APN is IPv6 only
+  ([#1](https://github.com/xarvel/MudiVoLTE/issues/1)): the service finds
+  the IMS connection's IPv6 address and P-CSCFs when it has no IPv4, and
+  registration, IPsec, calls and SMS run over IPv6. The data call asks for
+  IPv6 too when IPv4v6 and IPv4 are refused. New option `ims_family`
+  (`auto`, `ipv4`, `ipv6`); a family the connection does not have is
+  reported without radio restarts. Networks with IPv4 work as before. Not
+  tested on a live IPv6-only network yet.
+- Early media: the network's tones and announcements before the answer
+  ("the number is not available") reach the phone when the network allows
+  them (`P-Early-Media`); the phone's microphone reaches the network only once
+  the callee answers.
+- `mudi-volte report`: a report for an issue, with numbers, the IMSI, the
+  IMEI, tokens and phone names masked.
+- `voice=builtin`: `mudi-volte setup` checks the kernel module, the modem
+  firmware and the package before it changes the modem, and stops without a
+  restart when one does not fit. The modem's SMS over IMS is turned off
+  (`ims_sms`), so outgoing SMS go over SGs: with it on, the tested network
+  refused them all.
+- National numbers without a trunk 0 (Chile, Spain, Portugal, Poland, Cyprus
+  and others), with another trunk prefix (Russia 8, North America 1) and with
+  a 0 that is part of the number (Italy) go out in the international format;
+  callers of `incoming=allow` match with or without their country code.
+- SMS with é, ñ, ü, ¿, ¡, £ and the other Latin-1 letters of the GSM alphabet
+  go as GSM 7-bit (160 characters), not UCS-2 (70).
+- Settings for an operator in UCI: `ims_apn`, `ims_profile`, `pcscf_port`,
+  `ipsec_offers`, `net_codecs`, `domain`, `smsc`, `imei`; the log says which
+  IMS profile was taken. Country codes for more of Latin America, Asia and
+  Africa. A 5G standalone cell no longer stops the line from coming up (not
+  tested on such a network). `.gitattributes` keeps the scripts in LF on
+  Windows checkouts.
+- The `Via` of the reg-event subscription and the `Call-ID` of outgoing
+  calls and SMS were malformed for an IPv6 address.
+
 ## 0.2.0 (2026-11-23)
 
 - The phone line on the router's touchscreen: the package brings an app for

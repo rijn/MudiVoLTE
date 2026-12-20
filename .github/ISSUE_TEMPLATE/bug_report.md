@@ -20,12 +20,11 @@ Linphone version and the platform (Android, iOS, desktop), or another SIP app. S
 **What happened**
 What you did, what happened, what you expected.
 
-**Status and log**
+**Report**
+Paste the output of `mudi-volte report` (it masks numbers, the IMSI, the IMEI,
+tokens and phone names; read it before you paste it):
 ```
-# mudi-volte status
+# mudi-volte report
 (paste here)
-
-# mudi-volte logs
-(paste the relevant lines here)
 ```
-The log masks phone numbers; the status line does not. Never paste the IMSI, the IMEI or push tokens.
+Never paste the IMSI, the IMEI or push tokens.

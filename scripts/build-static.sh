@@ -93,5 +93,26 @@ if [ "$rc" != 2 ]; then
 fi
 ls -l "$helper"
 
+echo "== build mudi-diag-helper (musl, dynamic) =="
+diag_helper=$root/build/static/mudi-diag-helper
+"$CC" -O2 -Wall -Wextra -Werror -pthread -s -o "$diag_helper" "$root/src/diag-helper/mudi-diag-helper.c" -ldl
+file "$diag_helper"
+if ! readelf -l "$diag_helper" | grep -q 'interpreter: /lib/ld-musl-aarch64.so.1\]'; then
+	echo "error: $diag_helper does not ask for the firmware's loader" >&2
+	exit 1
+fi
+needed=$(readelf -d "$diag_helper" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
+if [ "$needed" != 'libc.so ' ]; then
+	echo "error: $diag_helper needs more than libc.so: $needed" >&2
+	exit 1
+fi
+rc=0
+"$loader" "$diag_helper" 2>/dev/null || rc=$?
+if [ "$rc" != 2 ]; then
+	echo "error: $diag_helper does not run here (exit status $rc, expected 2)" >&2
+	exit 1
+fi
+ls -l "$diag_helper"
+
 echo "== licenses: package/licenses, checked against package/THIRD_PARTY.md =="
 sh "$root/package/toolchain/collect-licenses.sh"

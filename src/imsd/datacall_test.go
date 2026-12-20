@@ -226,12 +226,13 @@ func TestDataCallByHelper(t *testing.T) {
 		if err == nil || isUnusable(err) {
 			t.Fatalf("want a refusal: %v", err)
 		}
-		for _, want := range []string{"ipv4v6: ", "ipv4: ", "NO_NET"} {
+		for _, want := range []string{"ipv4v6: ", "ipv4: ", "ipv6: ", "NO_NET"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("the error lacks %q: %v", want, err)
 			}
 		}
-		wantCalls(t, calls(), stubCall("10", "start", "event 2", "release"), stubCall("4", "start", "event 2", "release"))
+		wantCalls(t, calls(), stubCall("10", "start", "event 2", "release"), stubCall("4", "start", "event 2", "release"),
+			stubCall("6", "start", "event 2", "release"))
 
 	})
 
@@ -276,12 +277,12 @@ func TestDataCallByHelper(t *testing.T) {
 		calls := stubLog(t, "silent")
 		shorten(t, &helperReplyWait, 300*time.Millisecond)
 		_, err := startDataCall(ctx, helperConfig(b.helper), 2, quietLog())
-		if err == nil || isUnusable(err) || strings.Count(err.Error(), "no reply to the data call") != 2 {
-			t.Fatalf("want no reply for either family: %v", err)
+		if err == nil || isUnusable(err) || strings.Count(err.Error(), "no reply to the data call") != 3 {
+			t.Fatalf("want no reply for any family: %v", err)
 		}
 		// A call that got no reply is taken back all the same.
 		wantCalls(t, calls(), stubCall("10", "start", "stop", "event 2", "release"),
-			stubCall("4", "start", "stop", "event 2", "release"))
+			stubCall("4", "start", "stop", "event 2", "release"), stubCall("6", "start", "stop", "event 2", "release"))
 	})
 
 	t.Run("cancelled", func(t *testing.T) {
@@ -308,7 +309,7 @@ func TestDataCallByHelper(t *testing.T) {
 			stubLog(t, tc.mode)
 			_, err := startDataCall(ctx, helperConfig(b.helper), 2, quietLog())
 			if err == nil || isUnusable(err) || isHostSide(err) != tc.host ||
-				strings.Count(err.Error(), helperProgram+": "+tc.want) != 2 {
+				strings.Count(err.Error(), helperProgram+": "+tc.want) != 3 {
 				t.Errorf("%s: %v", tc.mode, err)
 			}
 		}
@@ -454,10 +455,10 @@ echo '{"v":1,"event":"exiting","code":1}'
 exit 1
 `)
 		_, err := startDataCall(ctx, helperConfig(bin), 2, quietLog())
-		if err == nil || isUnusable(err) || strings.Count(err.Error(), "dsi_start_data_call failed (code -1)") != 2 {
+		if err == nil || isUnusable(err) || strings.Count(err.Error(), "dsi_start_data_call failed (code -1)") != 3 {
 			t.Fatalf("want the failed step for either family: %v", err)
 		}
-		if raw, _ := os.ReadFile(args); string(raw) != "1 2 ipv4v6\n1 2 ipv4\n" {
+		if raw, _ := os.ReadFile(args); string(raw) != "1 2 ipv4v6\n1 2 ipv4\n1 2 ipv6\n" {
 			t.Errorf("arguments: %q", raw)
 		}
 	})
@@ -485,7 +486,7 @@ echo '{"v":1,"event":"net_down"}'`,
 				t.Errorf("%s: %v", name, err)
 			}
 			// It may go otherwise for the other family.
-			if raw, _ := os.ReadFile(args); string(raw) != "1 2 ipv4v6\n1 2 ipv4\n" {
+			if raw, _ := os.ReadFile(args); string(raw) != "1 2 ipv4v6\n1 2 ipv4\n1 2 ipv6\n" {
 				t.Errorf("%s: arguments: %q", name, raw)
 			}
 		}
@@ -644,5 +645,27 @@ func TestLineWriter(t *testing.T) {
 	w.flush()
 	if !slices.Equal(got, append(want, "last")) {
 		t.Fatalf("lines after the end: %q", got)
+	}
+}
+
+// ims_family decides which families the data call asks for, and in which
+// order.
+func TestDataCallFamilies(t *testing.T) {
+	ctx := context.Background()
+	for family, want := range map[string]string{
+		"":     "1 2 ipv4v6\n1 2 ipv4\n1 2 ipv6\n",
+		"ipv4": "1 2 ipv4v6\n1 2 ipv4\n",
+		"ipv6": "1 2 ipv6\n1 2 ipv4v6\n",
+	} {
+		bin, args := writeFakeHelper(t, `echo '{"v":1,"event":"library"}'; echo '{"v":1,"event":"error","stage":"dsi_init","code":-1}'; exit 1
+`)
+		cfg := helperConfig(bin)
+		cfg.IMSFamily = family
+		if _, err := startDataCall(ctx, cfg, 2, quietLog()); err == nil {
+			t.Fatalf("%q: no error", family)
+		}
+		if raw, _ := os.ReadFile(args); string(raw) != want {
+			t.Errorf("ims_family %q: arguments %q, want %q", family, raw, want)
+		}
 	}
 }

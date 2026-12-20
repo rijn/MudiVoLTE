@@ -19,7 +19,7 @@
  *   SUBSCRIPTION  1 or 2: the modem subscription that places the call;
  *                 0: whichever is the default for data
  *   PROFILE       number of the modem profile (the CID of the APN), 1 to 255
- *   FAMILY        ipv4v6 or ipv4
+ *   FAMILY        ipv4v6, ipv4 or ipv6
  *
  * "check" loads the library and looks up the functions the helper calls,
  * without calling any of them: exit status 0 when they are all there. A
@@ -135,6 +135,7 @@ enum {
 	DSI_CALL_INFO_IP_VERSION = 11,
 
 	DSI_IP_VERSION_4 = 4,
+	DSI_IP_VERSION_6 = 6,
 	DSI_IP_VERSION_4_6 = 10,
 
 	DSI_EVT_NET_IS_CONN = 1,
@@ -585,6 +586,8 @@ static int parse_args(int argc, char **argv, struct options *opt)
 		opt->family = DSI_IP_VERSION_4_6;
 	else if (strcmp(argv[3], "ipv4") == 0)
 		opt->family = DSI_IP_VERSION_4;
+	else if (strcmp(argv[3], "ipv6") == 0)
+		opt->family = DSI_IP_VERSION_6;
 	else
 		return 0;
 	opt->family_name = argv[3];
@@ -663,7 +666,7 @@ int main(int argc, char **argv)
 	}
 	if (!parse_args(argc, argv, &opt)) {
 		complain("usage: mudi-dsi-helper SUBSCRIPTION PROFILE FAMILY | check");
-		complain("  SUBSCRIPTION 0 (default), 1 or 2; PROFILE 1..255; FAMILY ipv4v6 or ipv4");
+		complain("  SUBSCRIPTION 0 (default), 1 or 2; PROFILE 1..255; FAMILY ipv4v6, ipv4 or ipv6");
 		return EXIT_USAGE;
 	}
 	if (!setup_output() || !setup_call())

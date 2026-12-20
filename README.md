@@ -130,18 +130,6 @@ in the terminal: `mudi-volte phone show NAME`.
 `mudi-volte phone screen NAME` shows it on the router's own display for 90
 seconds.
 
-The line needs nothing on the router's display: with GL.iNet's own screen it
-works the same. When the router runs MudiScreen, an open user interface for
-its touchscreen, the line has a card of its own there with the phones and the
-missed calls, and a call shows while it is on: an incoming call lights the
-display with a notice until it is answered, and the card, the lock screen and
-the status bar show the call with its running time. A missed call lights the
-display with a notice too. The lock screen and the notices show no number,
-because they show before the passcode; the number shows behind it, on the
-card and the page of the line. The package keeps this app in
-`/usr/share/mudi-screen/apps/volte`; without MudiScreen the files do nothing
-and the notices go nowhere.
-
 The code links to `http://192.168.8.1:8060/p/<token>`, where the router hands the
 phone its account. Besides the account, the code switches on G.722 in Linphone
 (Linphone ships with it off, so calls would be narrowband) and, on Android, the
@@ -200,8 +188,34 @@ that checks the chat without the mobile network.
   conversation.
 - The SMS stay on the router as before: on the SMS page of the GL admin panel,
   on the MudiVoLTE web page and with `mudi-volte sms`.
+- A message in the GSM alphabet (Latin letters, with é, è, ñ, ü, ö, ä, ß, ø, å
+  and the like, ¿, ¡, £, §) takes 160 characters an SMS; any other letter (á,
+  č, Cyrillic, emoji) makes the whole message UCS-2, 70 characters an SMS.
 - To keep SMS off the phones, turn off "SMS on the phones" on the web page, or
   `uci set mudi-volte.main.sms=0 && uci commit mudi-volte && mudi-volte restart`.
+
+## On the router's screen
+
+The line needs nothing on the router's display: with GL.iNet's own screen it
+works the same. When the router runs
+[MudiScreen](https://github.com/xarvel/MudiScreen), an open user interface for
+its touchscreen, the line has a card of its own there with the phones and the
+missed calls, and a call shows while it is on: an incoming call lights the
+display with a notice until it is answered, and the card, the lock screen and
+the status bar show the call with its running time. A missed call lights the
+display with a notice too. The lock screen and the notices show no number,
+because they show before the passcode; the number shows behind it, on the
+card and the page of the line. The package keeps this app in
+`/usr/share/mudi-screen/apps/volte`; without MudiScreen the files do nothing
+and the notices go nowhere.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/call-incoming.png" width="240" alt="A notice for an incoming call on MudiScreen"><br><sub>An incoming call lights the display</sub></td>
+    <td align="center"><img src="docs/screenshots/call-home.png" width="240" alt="The call on the home screen of MudiScreen"><br><sub>The call and its running time</sub></td>
+    <td align="center"><img src="docs/screenshots/call-page.png" width="240" alt="The page of the line during a call"><br><sub>The page of the line, behind the passcode</sub></td>
+  </tr>
+</table>
 
 ## Everyday commands
 
@@ -217,6 +231,7 @@ that checks the chat without the mobile network.
 | `mudi-volte push` / `push login NAME` / `push off` | Pushes to sleeping phones: state, set the linphone.org account (asks the password), turn off |
 | `mudi-volte logs` / `logs -f` | Service log: last lines / follow |
 | `mudi-volte restart` | Restart the service |
+| `mudi-volte report` | A report for an issue: versions, modem mode, network, status and log, with numbers, IMSI, IMEI and tokens masked |
 | `mudi-volte uninstall` | Remove everything and give VoLTE back to the modem |
 
 The web page (Applications > Calls & SMS in the GL admin panel, the same in
@@ -225,8 +240,19 @@ with their QR codes, settings and the log. A call that reached the router but th
 (none was connected, nobody picked up, the caller hung up first, the line was
 busy) goes to the list of missed calls with the full number, so that you can
 call back; `mudi-volte missed clear` or the button on the web page empties
-it. Settings live in `/etc/config/mudi-volte`. Change them on the web page,
-or with `uci` followed by `mudi-volte restart`:
+it.
+
+<table>
+  <tr>
+    <td align="center"><a href="docs/screenshots/web-gl-status.png"><img src="docs/screenshots/web-gl-status.png" width="400" alt="Calls & SMS in the GL admin panel: status, missed calls and SMS"></a><br><sub>GL admin panel: status, missed calls, SMS</sub></td>
+    <td align="center"><a href="docs/screenshots/web-gl-phones.png"><img src="docs/screenshots/web-gl-phones.png" width="400" alt="Calls & SMS in the GL admin panel: phones, pushes and settings"></a><br><sub>Phones, pushes and settings</sub></td>
+    <td align="center"><a href="docs/screenshots/web-luci.png"><img src="docs/screenshots/web-luci.png" width="360" alt="Calls & SMS in LuCI"></a><br><sub>The same page in LuCI</sub></td>
+  </tr>
+</table>
+
+The numbers and messages in these pictures are made up. Settings live in
+`/etc/config/mudi-volte`. Change them on the web page, or with `uci` followed
+by `mudi-volte restart`:
 
 ```sh
 # Ring the phones only for these callers, decline everyone else:
@@ -239,9 +265,29 @@ uci commit mudi-volte && mudi-volte restart
 
 ## When something does not work
 
+For an issue, attach the output of `mudi-volte report`: it holds what is
+needed to look into a problem (package and firmware versions, the modem's
+mode, MCC/MNC, the radio, the status and the end of the log) and masks phone
+numbers, the IMSI, the IMEI, push tokens and the names of the phones. Read it
+before you paste it.
+
 - **`mudi-volte status` says "connecting" for more than 5 minutes.** Look at
   `mudi-volte logs`. `403` or `401` again and again means that the operator does
-  not allow VoLTE for this SIM or this device.
+  not allow VoLTE for this SIM or this device, or does not take the router's
+  own IMS client. Try the modem's own voice stack then (see
+  [The modem's own voice stack](#the-modems-own-voice-stack-experimental)):
+  there the modem registers as a phone does. If the IMS APN of the operator is
+  not called `ims`, set it: `uci set mudi-volte.main.ims_apn=APN` (see
+  [Settings for an operator](#settings-for-an-operator)).
+- **The log says "no rmnet_data\* IMS interface with an IPv4 address" or
+  "with an IPv6 address".** The operator's IMS connection did not come up
+  with an address the service can use. Some operators give it IPv6 only;
+  the service uses IPv6 by itself when there is no IPv4. Should the log show
+  both families failing, `uci set mudi-volte.main.ims_family=ipv6`, then
+  `uci commit mudi-volte && mudi-volte restart`, and attach `mudi-volte logs`
+  to an issue. A family the connection does not have is no failure of the
+  network: the status then says to set `ims_family` back to `auto`, and the
+  service does not restart the modem's radio for it.
 - **Callers hear voicemail.** No phone is connected, or the router has no 4G at
   the moment: calls cannot reach it over 3G. The service brings the modem back
   to 4G by itself when it can.
@@ -258,6 +304,34 @@ uci commit mudi-volte && mudi-volte restart
   back, left the service and the router's sleep settings alone and does not
   restart the router; the web page shows the same error. Run the setup again
   later.
+
+## Settings for an operator
+
+The service finds what it needs by itself. Should an operator need something
+else, these options of `/etc/config/mudi-volte` set it (`uci set
+mudi-volte.main.OPTION=VALUE`, lists with `uci add_list`, then `uci commit
+mudi-volte && mudi-volte restart`); empty means automatic:
+
+| Option | What it sets |
+|---|---|
+| `ims_apn` | The APN of the modem profile used for IMS (`ims`); the log says which profile was taken |
+| `ims_profile` | The modem profile number of the IMS APN, instead of looking for it |
+| `ims_family` | `ipv4` or `ipv6` for the IMS connection (`auto`) |
+| `pcscf` (list) | P-CSCF addresses, in the order to try them |
+| `pcscf_port` | The P-CSCF's unprotected port (5060) |
+| `ipsec_offers` (list) | IPsec algorithms offered to the network, `integrity/encryption`: `hmac-md5-96` or `hmac-sha-1-96`, then `null`, `aes-cbc` or `des-ede3-cbc` (`hmac-md5-96/null`, the pair tested on a live network) |
+| `net_codecs` (list) | Codecs offered to the network, in order: `AMR-WB`, `PCMA`, `PCMU` |
+| `domain` | The IMS domain (derived from the IMSI) |
+| `smsc` | The SMS centre (from the SIM) |
+| `imei` | The IMEI the service gives the network (the modem's) |
+| `ims_sms` | With `voice=builtin`: `1` lets the modem send SMS over IMS (off: over SGs, as with External VoLTE Stack) |
+
+National numbers: with `country` set (setup sets it from the SIM), a number
+dialled the national way goes out in the international format: `07700…` in
+the UK, `01701…` in Germany, `912345678` in Chile, `8 912…` in Russia, Italian
+numbers with their 0. Numbers of other lengths (service numbers) go as
+dialled. The callers of `incoming=allow` match whether the network gives
+them with the country code or without.
 
 ## Uninstall
 
@@ -421,6 +495,60 @@ the encryption and the pushes stay as they are. The sound is as good as the path
 Tailscale finds; when both ends are behind mobile networks it may go through a
 relay, with more delay.
 
+## The modem's own voice stack (experimental)
+
+By default the router is the IMS client (External VoLTE Stack, see
+[How it works](#how-it-works)). There is a second way, for operators where
+that registration does not go through, or to try the modem's own handling of
+the network: `voice=builtin`. The modem then registers with IMS itself and
+carries the calls as it would in a phone; the service answers, places and
+ends them with AT commands and moves the sound between the modem's audio
+processor and the phones. The phones, encryption, pushes and SMS stay as they
+are.
+
+```sh
+uci set mudi-volte.main.voice=builtin && uci commit mudi-volte
+mudi-volte setup        # gives the modem its own VoLTE; the router restarts
+```
+
+`uci delete mudi-volte.main.voice && uci commit mudi-volte && mudi-volte setup`
+goes back to External VoLTE Stack (one more restart).
+
+This mode needs a kernel module, `mudi_voicemem`, built for the exact kernel
+of the GL firmware ([Build from source](#build-from-source)); the service loads
+it by itself. The package carries the module for GL firmware 4.10.4 (kernel
+5.15.170-perf) and knows the modem firmware of the RG650V-EU it was tested
+with. Before it changes anything in the modem, `mudi-volte setup` checks the
+module against the running kernel, the modem firmware and the parts of the
+package, and stops with the reason when one does not fit; the router is then
+not restarted. After a GL firmware update with another kernel the module has
+to be built again.
+
+The modem sends SMS over SGs in this mode, as with External VoLTE Stack: with
+its own SMS over IMS on, an operator without it refuses every outgoing SMS
+(`+CMS ERROR: 350`). `uci set mudi-volte.main.ims_sms=1` leaves SMS over IMS
+on.
+
+**Tested:** GL firmware 4.10.4 with the RG650V-EU and one European operator:
+incoming and outgoing calls with AMR-WB and AMR-NB, hanging up from either
+side, rejecting a call while it rings, DTMF, SMS both ways. Not tested: calls longer than a
+few minutes, a change of codec in the middle of a call, other firmware.
+
+What differs from External VoLTE Stack:
+
+- An answered call connects about 2.5 s after the phone picks up: the audio
+  path is opened at that moment.
+- A rejected call shows "busy" to the caller: the modem ends it without a
+  reason.
+- A second caller during a call hears "busy" and shows up among the missed
+  calls, as with External VoLTE Stack. Turning that call away uses a modem
+  command not tested on a live network yet.
+- If the network changes the codec in the middle of a call, the sound of that
+  call is likely to stop; the log says "dsp: call codec".
+- If the audio processor does not confirm that it let go of a call's memory,
+  the service takes no more calls until the router restarts, and says so in
+  `mudi-volte status`.
+
 ## Known limitations
 
 - One call at a time, a call between phones included. A second incoming call
@@ -431,11 +559,12 @@ relay, with more delay.
   panel), the line stays up but calls get short dropouts (in a test, 0.25-0.4 s
   about every 2.4 s), probably because the modem shares its radio between the
   SIMs. Automatic switching (SIM Failover) has not been tested.
-- No voice over 5G standalone (VoNR). The line needs LTE; 5G NSA is fine, since
-  calls go over its LTE anchor. On a network with 5G SA the line does not come
-  up: turn SA off in the modem with `AT+QNWPREFCFG="nr5g_disable_mode",1` (the
-  AT Command tool in the GL admin panel, SIM 1). We have no such network to
-  test this on.
+- No voice over 5G standalone (VoNR) is tested. The line needs LTE; 5G NSA is
+  fine, since calls go over its LTE anchor. On a 5G SA cell the service now
+  describes the cell to the network as an NR cell instead of stopping, but we
+  have no such network to test it on. Should the line not come up there, turn
+  SA off in the modem with `AT+QNWPREFCFG="nr5g_disable_mode",1` (the AT
+  Command tool in the GL admin panel, SIM 1).
 - On iPhone, incoming calls in the background need the push account (see
   [Phones in the background](#phones-in-the-background)). SMS to an iPhone still
   arrive only while Linphone is open. An iPhone set up on UDP cannot be woken
@@ -470,6 +599,12 @@ phones on the router's Wi-Fi (SIP, G.722 and G.711).
                                    Quectel RG650V in External VoLTE mode
 ```
 
+Before an outgoing call is answered, the network's tones and announcements
+("the number is not available") reach the phone when the network allows
+them (`P-Early-Media`, RFC 5009); the phone's microphone reaches the network
+only once the callee answers. Without such early media the phone plays its
+own ringback.
+
 SMS take another way: the operator delivers them to the modem, and GL's SMS
 daemon (smsd) stores each one on the router. `mudi-imsd` passes new ones to the
 phones as SIP MESSAGE, from the sender's number; a phone's message to a number
@@ -489,9 +624,12 @@ places it directly through the firmware's `libdsi_netctrl.so` API. No interactiv
 test tool or terminal is involved. The helper checks that the library loads and
 exports the required functions, then checks the result of each call. A broken
 installation, or a call that fails on the router rather than in the network,
-is reported without restarting the modem's radio. This path has
-been tested on GL firmware 4.10.0 and 4.10.2; other versions still need device
-validation.
+is reported without restarting the modem's radio. This path has been tested
+on GL firmware 4.10.0 and 4.10.2; other versions still need device
+validation. The connection is IPv4 where the operator gives it IPv4, and IPv6
+for an IMS APN that is IPv6 only: signalling, IPsec and voice then run over
+IPv6. IPv6 is tested only against the test suite so far, not on a live
+network; reports are welcome.
 
 During setup, `mudi-volte setup` switches the modem to this mode and makes
 voice IMS-only, so that the network never moves a call to 3G, where the modem
@@ -524,7 +662,18 @@ package/build.sh          # dist/: the .ipk, install.sh and SHA256SUMS
 the AMR-WB codec inside, and `mudi-dsi-helper` linked against musl the dynamic
 way: it has to load a library of the firmware. To install your own build, copy
 `dist/install.sh` and the `.ipk` to the router as in "No internet on the
-router" above. `scripts/build-imsd.sh` is a quicker build without the codec,
+router" above.
+
+For `voice=builtin` the package also needs the kernel module. Build it before
+`package/build.sh`, with the router's kernel configuration:
+
+```sh
+ssh root@192.168.8.1 'zcat /proc/config.gz' > e5800.config
+scripts/build-kmod.sh e5800.config   # build/static/mudi_voicemem.ko
+```
+
+It needs clang, lld and llvm (Debian: `clang lld llvm flex bison bc
+libelf-dev libssl-dev`) and fetches the kernel sources the first time. `scripts/build-imsd.sh` is a quicker build without the codec,
 for development: its network side offers only G.711.
 
 | Directory | Contents |
@@ -532,6 +681,9 @@ for development: its network side offers only G.711.
 | `package/` | The OpenWrt package: `mudi-volte` command, procd service, pages for the GL admin panel and LuCI, firewall rule, installer; `package/tests/run.sh` tests both pages |
 | `src/imsd/` | The daemon `mudi-imsd` (Go) |
 | `src/dsi-helper/` | `mudi-dsi-helper` (C): places the data call to the operator's IMS through the firmware's library; `tests/helper.test.py` runs it against a stand-in for that library |
+| `src/imsd/dspvoice/` | The modem's voice stack (`voice=builtin`): the voice graph in the modem's audio processor, the PCM stream, the modem's call list |
+| `src/diag-helper/` | `mudi-diag-helper` (C): reads the codec and frame timing of the modem's call from its diagnostic messages |
+| `src/kmod/` | `mudi_voicemem`, the kernel module that lends audio memory to the modem (GPL-2.0) |
 | `volte/` | The VoLTE client library under the daemon: IMS AKA, IPsec, registration, calls, media, SMS ([volte/README.md](volte/README.md)) |
 | `scripts/` | Build scripts; `scripts/extvolte/` has tools that read packet captures |
 | `docs/` | `PROTOCOLS.md`, the RFC that the AMR payload code follows and the Bitcoin QR code |

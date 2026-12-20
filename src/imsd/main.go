@@ -110,6 +110,9 @@ func runCheck(cfg *Config, logger *slog.Logger) error {
 	if t := cfg.IPsecTool; t != "" && t != "netlink" && t != "ip" {
 		return fmt.Errorf("check: ipsec_tool %q is neither netlink nor ip", t)
 	}
+	if _, err := cfg.ipsecOffers(); err != nil {
+		return fmt.Errorf("check: %w", err)
+	}
 	if err := cfg.checkIMSProfile(); err != nil {
 		return fmt.Errorf("check: %w", err)
 	}
@@ -119,12 +122,16 @@ func runCheck(cfg *Config, logger *slog.Logger) error {
 		pcscf = []net.IP{net.IPv4(10, 0, 0, 1)}
 	}
 	local := netip.MustParseAddr("10.0.0.2")
-	if cfg.LocalIPv4 != "" && cfg.LocalIPv4 != "auto" {
-		a, err := netip.ParseAddr(cfg.LocalIPv4)
-		if err != nil {
-			return fmt.Errorf("check: local_ipv4 %q is not an address", cfg.LocalIPv4)
-		}
-		local = a
+	if pcscf[0].To4() == nil {
+		local = netip.MustParseAddr("2001:db8::2") // an IPv6 P-CSCF wants an IPv6 UE
+	}
+	if _, err := cfg.imsFamilies(); err != nil {
+		return fmt.Errorf("check: %w", err)
+	}
+	if ip, err := cfg.localIP(); err != nil {
+		return fmt.Errorf("check: %w", err)
+	} else if ip != nil {
+		local = addrOf(ip)
 	}
 	ids, err := deriveIdentities("001010000000001", "001", "01", cfg.Domain)
 	if err != nil {
@@ -187,6 +194,13 @@ func deriveIdentities(imsi, mcc, mnc, domain string) (identities, error) {
 	return identities{IMPI: imsi + "@" + domain, IMPU: "sip:" + imsi + "@" + domain, Domain: domain}, nil
 }
 
+// addrOf converts an address of the net package; IPv4 stays IPv4, not
+// IPv4-mapped IPv6.
+func addrOf(ip net.IP) netip.Addr {
+	a, _ := netip.AddrFromSlice(ip)
+	return a.Unmap()
+}
+
 func regConfig(cfg *Config, ids identities, imei string, ue netip.Addr, pcscf []net.IP, ani string, logger *slog.Logger) reg.Config {
 	port := uint16(cfg.PCSCFPort)
 	if port == 0 {
@@ -194,7 +208,8 @@ func regConfig(cfg *Config, ids identities, imei string, ue netip.Addr, pcscf []
 	}
 	var addrs []netip.AddrPort
 	for _, ip := range pcscf {
-		if a, ok := netip.AddrFromSlice(ip.To4()); ok {
+		// The SAs join the UE and the P-CSCF: only those of the UE's family.
+		if a := addrOf(ip); a.IsValid() && a.Is4() == ue.Is4() {
 			addrs = append(addrs, netip.AddrPortFrom(a, port))
 		}
 	}
@@ -205,6 +220,11 @@ func regConfig(cfg *Config, ids identities, imei string, ue netip.Addr, pcscf []
 	}
 	if cfg.IPsecTool == "ip" {
 		rc.IPsec = ipsec.ExecRunner{} // netlink otherwise (the library's default)
+	}
+	if offers, err := cfg.ipsecOffers(); err != nil {
+		logger.Warn("config: ipsec_offers ignored, offering the default pair", "err", err)
+	} else {
+		rc.Offers = offers
 	}
 	return rc
 }
@@ -268,16 +288,22 @@ func newATLink() *ATLink {
 }
 
 // imsProfile returns the cid of the IMS APN: from the config, else the
-// profile with APN "ims" in CGDCONT, else 2 (as on the tested Mudi, §71).
-func imsProfile(ctx context.Context, cfg *Config, link *ATLink) int {
+// profile with APN ims_apn ("ims") in CGDCONT, else 2 (as on the tested
+// Mudi, §71). The log says which one and why: with an operator whose IMS APN
+// has another name, 2 may be the wrong profile.
+func imsProfile(ctx context.Context, cfg *Config, link *ATLink, logger *slog.Logger) int {
 	if cfg.IMSProfile > 0 {
+		logger.Info("IMS profile from the configuration", "cid", cfg.IMSProfile)
 		return cfg.IMSProfile
 	}
+	apn := cfg.imsAPN()
 	if out, err := link.query(ctx, "AT+CGDCONT?"); err == nil {
-		if cid := parseIMSProfile(out); cid > 0 {
+		if cid := parseProfileFor(out, apn); cid > 0 {
+			logger.Info("IMS profile found by its APN", "cid", cid, "apn", apn)
 			return cid
 		}
 	}
+	logger.Warn("no modem profile with the IMS APN, trying profile 2 (set ims_apn or ims_profile if calls do not register)", "apn", apn)
 	return 2
 }
 
@@ -293,34 +319,79 @@ type pdnEnv struct {
 // P-CSCFs, and the address to the interface. P-CSCFs from the config take
 // precedence (the order for a misbehaving P-CSCF, §81).
 func discoverPDN(ctx context.Context, cfg *Config, link *ATLink, profile int, logger *slog.Logger) (pdnEnv, error) {
+	families, err := cfg.imsFamilies()
+	if err != nil {
+		return pdnEnv{}, err
+	}
+	override, err := cfg.localIP()
+	if err != nil {
+		return pdnEnv{}, err
+	}
 	var info pdnInfo
 	if out, err := link.query(ctx, fmt.Sprintf("AT+CGCONTRDP=%d", profile)); err == nil {
 		info = parseCGCONTRDP(out)
 	} else {
 		logger.Warn("CGCONTRDP", "profile", profile, "err", err)
 	}
-	iface, localIP, err := findIMSIface(cfg.Interface, info.Local)
-	if err != nil {
-		return pdnEnv{}, fmt.Errorf("IMS PDN interface: %w", err)
+	if err := info.checkFamily(cfg.IMSFamily); err != nil {
+		return pdnEnv{}, err
 	}
-	if cfg.LocalIPv4 != "" && cfg.LocalIPv4 != "auto" {
-		if localIP = net.ParseIP(cfg.LocalIPv4).To4(); localIP == nil {
-			return pdnEnv{}, fmt.Errorf("local_ipv4 %q is not an address", cfg.LocalIPv4)
+	// IPv4 first, as on every network this line was tested on; IPv6 when
+	// the PDN has no IPv4 (an IMS APN that is IPv6 only) or no IPv4
+	// P-CSCF. The UE and the P-CSCF must be of one family (the SAs).
+	var errs []error
+	for _, v6 := range families {
+		want, found := info.Local, info.PCSCF
+		if v6 {
+			want, found = info.Local6, info.PCSCF6
 		}
-	}
-	pcscf := cfg.pcscfIPs()
-	if len(pcscf) == 0 {
-		for _, ip := range info.PCSCF {
-			if !ip.Equal(localIP) {
+		iface, localIP, err := findIMSIface(cfg.Interface, want, v6)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", familyName(v6), err))
+			continue
+		}
+		if override != nil && (override.To4() == nil) == v6 {
+			localIP = override
+		}
+		var pcscf []net.IP
+		for _, ip := range cfg.pcscfIPs() {
+			if (ip.To4() == nil) == v6 {
 				pcscf = append(pcscf, ip)
 			}
 		}
+		if len(pcscf) == 0 {
+			for _, ip := range found {
+				if !ip.Equal(localIP) {
+					pcscf = append(pcscf, ip)
+				}
+			}
+		}
+		if len(pcscf) == 0 {
+			errs = append(errs, fmt.Errorf("%s: no P-CSCF found: neither CGCONTRDP nor the config has any", familyName(v6)))
+			continue
+		}
+		logger.Info("IMS-PDN", "iface", iface, "ip", localIP.String(), "apn", info.APN, "pcscf", fmtIPs(pcscf))
+		return pdnEnv{iface: iface, local: localIP, pcscf: pcscf}, nil
 	}
-	if len(pcscf) == 0 {
-		return pdnEnv{}, errors.New("no P-CSCF found: neither CGCONTRDP nor the config has any")
+	return pdnEnv{}, fmt.Errorf("IMS PDN: %w", errors.Join(errs...))
+}
+
+// familyMismatch is an IMS PDN without an address of the family ims_family
+// asks for: a setting to change, which no radio restart would fix.
+type familyMismatch struct{ msg string }
+
+func (e *familyMismatch) Error() string { return e.msg }
+
+// checkFamily compares ims_family with the addresses the modem lists for
+// the PDN; nothing listed proves nothing.
+func (info pdnInfo) checkFamily(family string) error {
+	switch {
+	case family == "ipv4" && info.Local == nil && info.Local6 != nil:
+		return &familyMismatch{"ims_family is ipv4, but the IMS connection has no IPv4, only IPv6: set ims_family to auto"}
+	case family == "ipv6" && info.Local6 == nil && info.Local != nil:
+		return &familyMismatch{"ims_family is ipv6, but the IMS connection has no IPv6, only IPv4: set ims_family to auto"}
 	}
-	logger.Info("IMS-PDN", "iface", iface, "ip", localIP.String(), "apn", info.APN, "pcscf", fmtIPs(pcscf))
-	return pdnEnv{iface: iface, local: localIP, pcscf: pcscf}, nil
+	return nil
 }
 
 // buildLiveStack sets up the live stack on top of an IMS PDN that is already
@@ -328,7 +399,7 @@ func discoverPDN(ctx context.Context, cfg *Config, link *ATLink, profile int, lo
 func buildLiveStack(cfg *Config, logger *slog.Logger) (*netStack, error) {
 	link := newATLink()
 	ctx := context.Background()
-	env, err := discoverPDN(ctx, cfg, link, imsProfile(ctx, cfg, link), logger)
+	env, err := discoverPDN(ctx, cfg, link, imsProfile(ctx, cfg, link, logger), logger)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +411,7 @@ func buildLiveStack(cfg *Config, logger *slog.Logger) (*netStack, error) {
 // network.
 func buildStack(ctx context.Context, cfg *Config, link *ATLink, env pdnEnv, logger *slog.Logger) (*netStack, error) {
 	iface, pcscf := env.iface, env.pcscf
-	ue, _ := netip.AddrFromSlice(env.local.To4())
+	ue := addrOf(env.local)
 
 	imei := cfg.IMEI
 	if imei == "" || imei == "auto" {
@@ -575,13 +646,22 @@ func handleIncomingCall(c imsCall, fromNumber string, cfg *Config, logger *slog.
 }
 
 // numberAllowed does a normalised suffix match: "+995 555 123 456" and
-// "995555123456" match "+995555123456". Short allow entries (<7 digits) need
-// an exact match, otherwise "456" would match too much. An empty allow means
-// reject everyone (the safe default).
+// "995555123456" match "+995555123456". A caller in the national format
+// ("555123456", "0555123456") matches the full entry too, when what is
+// missing is no more than a country code: the network may give the caller
+// either way. Short allow entries (<7 digits) need an exact
+// match, otherwise "456" would match too much; so does a national caller
+// shorter than 7 digits. An empty allow means reject everyone (the safe
+// default).
 func numberAllowed(allow []string, from string) bool {
 	f := digitsOnly(from)
 	if f == "" || len(allow) == 0 {
 		return false
+	}
+	from = strings.TrimSpace(from)
+	national := ""
+	if !strings.HasPrefix(from, "+") && !strings.HasPrefix(f, "00") {
+		national = strings.TrimLeft(f, "0")
 	}
 	for _, a := range allow {
 		ad := digitsOnly(a)
@@ -590,6 +670,11 @@ func numberAllowed(allow []string, from string) bool {
 		}
 		if len(ad) >= 7 {
 			if strings.HasSuffix(f, ad) {
+				return true
+			}
+			// The entry minus a country code (1-3 digits) only.
+			if len(national) >= 7 && len(national) < len(ad) && len(ad)-len(national) <= 3 &&
+				strings.HasSuffix(ad, national) {
 				return true
 			}
 		} else if f == ad {

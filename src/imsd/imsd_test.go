@@ -202,21 +202,21 @@ func TestFindIMSIface(t *testing.T) {
 	defaultRouteIface = func() string { return "rmnet_data1" }
 
 	// The address from CGCONTRDP decides.
-	iface, ip, err := findIMSIface("auto", net.ParseIP("198.51.100.207"))
+	iface, ip, err := findIMSIface("auto", net.ParseIP("198.51.100.207"), false)
 	if err != nil || iface != "rmnet_data0" || !ip.Equal(net.ParseIP("198.51.100.207")) {
 		t.Errorf("by address: iface=%s ip=%v err=%v", iface, ip, err)
 	}
-	if _, _, err := findIMSIface("auto", net.ParseIP("10.1.2.3")); err == nil {
+	if _, _, err := findIMSIface("auto", net.ParseIP("10.1.2.3"), false); err == nil {
 		t.Error("a foreign address was found")
 	}
 	// Without an address: anything but the interface of the default route.
 	defaultRouteIface = func() string { return "rmnet_data0" }
-	iface, _, err = findIMSIface("auto", nil)
+	iface, _, err = findIMSIface("auto", nil, false)
 	if err != nil || iface != "rmnet_data1" {
 		t.Errorf("without an address: iface=%s err=%v", iface, err)
 	}
 	// A specific interface from the config.
-	iface, ip, err = findIMSIface("rmnet_data1", nil)
+	iface, ip, err = findIMSIface("rmnet_data1", nil, false)
 	if err != nil || iface != "rmnet_data1" || ip == nil {
 		t.Errorf("specific interface: %v %v %v", iface, ip, err)
 	}
@@ -241,6 +241,68 @@ func TestParseCGCONTRDP(t *testing.T) {
 	}
 	if info := parseCGCONTRDP("ERROR"); info.Local != nil || info.PCSCF != nil {
 		t.Error("want empty")
+	}
+}
+
+// An operator whose IMS APN is IPv6 only (issue #1): the interface has a
+// link-local and a global IPv6 address and no IPv4.
+func TestFindIMSIfaceIPv6(t *testing.T) {
+	oldIf, oldAd, oldDef := netIfaces, netAddrs, defaultRouteIface
+	defer func() { netIfaces, netAddrs, defaultRouteIface = oldIf, oldAd, oldDef }()
+	netIfaces = func() ([]net.Interface, error) {
+		return []net.Interface{{Name: "rmnet_data0"}, {Name: "rmnet_data1"}}, nil
+	}
+	netAddrs = func(name string) ([]net.Addr, error) {
+		switch name {
+		case "rmnet_data0": // internet, IPv4v6
+			return []net.Addr{&net.IPNet{IP: net.ParseIP("10.181.173.198")}, &net.IPNet{IP: net.ParseIP("2001:db8:1::5")}}, nil
+		case "rmnet_data1": // IMS, IPv6 only
+			return []net.Addr{&net.IPNet{IP: net.ParseIP("fe80::1")}, &net.IPNet{IP: net.ParseIP("2001:db8:2::7")}}, nil
+		}
+		return nil, errors.New("no such interface")
+	}
+	defaultRouteIface = func() string { return "rmnet_data0" }
+
+	if _, _, err := findIMSIface("auto", nil, false); err == nil || !strings.Contains(err.Error(), "IPv4") {
+		t.Errorf("IPv4 found where there is none: %v", err)
+	}
+	iface, ip, err := findIMSIface("auto", nil, true)
+	if err != nil || iface != "rmnet_data1" || !ip.Equal(net.ParseIP("2001:db8:2::7")) {
+		t.Errorf("IPv6 without an address: %s %v %v (the link-local one does not count)", iface, ip, err)
+	}
+	iface, ip, err = findIMSIface("auto", net.ParseIP("2001:db8:2::7"), true)
+	if err != nil || iface != "rmnet_data1" || !ip.Equal(net.ParseIP("2001:db8:2::7")) {
+		t.Errorf("IPv6 by address: %s %v %v", iface, ip, err)
+	}
+	if !hasAddr("rmnet_data1", net.ParseIP("2001:db8:2::7")) || hasAddr("rmnet_data1", net.ParseIP("2001:db8:2::8")) {
+		t.Error("hasAddr")
+	}
+}
+
+func TestParseCGCONTRDPIPv6(t *testing.T) {
+	// IPv6 only, the default notation of the modem (AT+CGPIAF 0): 16
+	// dotted bytes, the address followed by its mask.
+	out := "+CGCONTRDP: 2,5,\"ims\",\"32.1.13.184.0.2.0.0.0.0.0.0.0.0.0.7.255.255.255.255.255.255.255.255.0.0.0.0.0.0.0.0\",,\"32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.83\",,\"32.1.13.184.0.9.0.0.0.0.0.0.0.0.0.1\",\"32.1.13.184.0.9.0.0.0.0.0.0.0.0.0.2\"\r\nOK"
+	info := parseCGCONTRDP(out)
+	if info.Local != nil || len(info.PCSCF) != 0 {
+		t.Errorf("IPv4 parts of an IPv6-only PDN: %+v", info)
+	}
+	if !info.Local6.Equal(net.ParseIP("2001:db8:2::7")) || len(info.PCSCF6) != 2 ||
+		!info.PCSCF6[0].Equal(net.ParseIP("2001:db8:9::1")) || !info.PCSCF6[1].Equal(net.ParseIP("2001:db8:9::2")) {
+		t.Errorf("IPv6: %+v", info)
+	}
+	// Colon notation (AT+CGPIAF 1), next to an IPv4 line of an IPv4v6 PDN.
+	out = "+CGCONTRDP: 2,5,\"ims\",\"10.1.2.3\",,,,\"10.9.9.9\"\r\n" +
+		"+CGCONTRDP: 2,5,\"ims\",\"2001:DB8:2::7/64\",,,,\"2001:db8:9::1\"\r\nOK"
+	info = parseCGCONTRDP(out)
+	if !info.Local.Equal(net.ParseIP("10.1.2.3")) || len(info.PCSCF) != 1 ||
+		!info.Local6.Equal(net.ParseIP("2001:db8:2::7")) || len(info.PCSCF6) != 1 {
+		t.Errorf("IPv4v6: %+v", info)
+	}
+	for _, bad := range []string{"", "0.0.0.0", "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0", "254.128.0.0.0.0.0.0.0.0.0.0.0.0.0.1", "1.2.3.300", "::1"} {
+		if ip := ipField(bad); ip != nil {
+			t.Errorf("ipField(%q) = %v", bad, ip)
+		}
 	}
 }
 

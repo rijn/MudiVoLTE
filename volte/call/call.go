@@ -92,6 +92,7 @@ type Call struct {
 	local    netip.AddrPort
 	neg      Negotiated
 	hasMedia bool
+	earlyOK  bool // P-Early-Media: the network lets the caller hear its early media
 	sdpID    uint64
 	sdpVer   uint64
 

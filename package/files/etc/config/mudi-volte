@@ -51,6 +51,35 @@ config voip 'main'
 	# Operator quirks: P-CSCF addresses in the order to try. Empty = the ones
 	# the network announces for the IMS connection.
 	# list pcscf '192.0.2.28'
+	# Address family of the IMS connection: 'auto' (the default) uses IPv4
+	# when the operator gives the connection an IPv4 address and IPv6
+	# otherwise; 'ipv6' or 'ipv4' to use only that one.
+	# option ims_family 'auto'
+	# Line mode, experimental: 'builtin' leaves the modem its own VoLTE client
+	# and carries the calls' audio through its DSP (kernel module
+	# mudi_voicemem); then run `mudi-volte setup`. Default: the External VoLTE
+	# stack of this package.
+	# option voice 'builtin'
+	# With 'builtin': 1 leaves the modem's SMS over IMS on. Default 0: SMS go
+	# over SGs, as with the External VoLTE stack; a network without SMS over
+	# IMS refuses them otherwise.
+	# option ims_sms '1'
+	# Settings for an operator that needs them; empty = found by itself.
+	# The APN of the modem profile for IMS ('ims'), or the profile number:
+	# option ims_apn 'ims'
+	# option ims_profile '2'
+	# The P-CSCF's unprotected port (5060):
+	# option pcscf_port '5060'
+	# IPsec algorithms offered to the network, integrity/encryption
+	# (hmac-md5-96 | hmac-sha-1-96, null | aes-cbc | des-ede3-cbc); default
+	# hmac-md5-96/null:
+	# list ipsec_offers 'hmac-sha-1-96/null'
+	# Codecs offered to the network, in order (AMR-WB PCMA PCMU):
+	# list net_codecs 'AMR-WB'
+	# IMS domain (from the IMSI), SMS centre (from the SIM), IMEI (the modem's):
+	# option domain 'ims.mnc001.mcc001.3gppnetwork.org'
+	# option smsc '+447700900000'
+	# option imei ''
 	option log_level 'info'
 
 # One section per phone (added by `mudi-volte phone add NAME`). Other phones

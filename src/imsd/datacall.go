@@ -135,8 +135,9 @@ type dataCall struct {
 }
 
 // startDataCall brings up the PDN of profile: IPv4v6 first, then IPv4 (the
-// order of post.sh, §71). The error is unusable or hostSide when nothing
-// reached the network.
+// order of post.sh, §71), then IPv6 for an IMS APN that is IPv6 only (a
+// network may refuse the other two there). ims_family ipv6 asks for IPv6
+// first. The error is unusable or hostSide when nothing reached the network.
 func startDataCall(ctx context.Context, cfg *Config, profile int, log *slog.Logger) (*dataCall, error) {
 	// The DSI library keeps one byte of the number.
 	if profile < 1 || profile > 255 {
@@ -148,7 +149,18 @@ func startDataCall(ctx context.Context, cfg *Config, profile int, log *slog.Logg
 	}
 	var errs []error
 	host := true // no family got as far as the network
-	for _, family := range []string{"ipv4v6", "ipv4"} {
+	families := []string{"ipv4v6", "ipv4", "ipv6"}
+	switch cfg.IMSFamily {
+	case "", "auto":
+	case "ipv4":
+		families = []string{"ipv4v6", "ipv4"}
+	case "ipv6":
+		families = []string{"ipv6", "ipv4v6"}
+	default:
+		_, err := cfg.imsFamilies()
+		return nil, &unusable{err}
+	}
+	for _, family := range families {
 		c, err := dialDataCall(ctx, bin, profile, family, log)
 		if err == nil {
 			return c, nil

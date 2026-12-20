@@ -42,6 +42,8 @@ type lineCall struct {
 	imsDoneOnce sync.Once
 	ringing     chan struct{} // out: the network reported ringing/early media
 	ringOnce    sync.Once
+	early       chan struct{} // out: the network sends early media the caller may hear (P-Early-Media)
+	earlyOnce   sync.Once
 	answered    atomic.Bool // in: already picked up (choosing the winner of the fork)
 	dtmf        chan byte
 	ringer      atomic.Pointer[ringer] // the devices being rung (ringer.go); a device that registers joins
@@ -131,7 +133,7 @@ func (m *callManager) acquire(dir string) (*lineCall, bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	lc := &lineCall{
 		id: m.seq, dir: dir, ctx: ctx, cancel: cancel,
-		imsDone: make(chan struct{}), ringing: make(chan struct{}), dtmf: make(chan byte, 32),
+		imsDone: make(chan struct{}), ringing: make(chan struct{}), early: make(chan struct{}), dtmf: make(chan byte, 32),
 		sdpVer: uint64(time.Now().Unix()),
 	}
 	m.active = lc
@@ -247,7 +249,10 @@ func (m *callManager) onIMSEvent(call imsCall, state CallState) {
 		return
 	}
 	switch state {
-	case CallStateRinging, CallStateEarlyMedia:
+	case CallStateRinging:
+		lc.ringOnce.Do(func() { close(lc.ringing) })
+	case CallStateEarlyMedia:
+		lc.earlyOnce.Do(func() { close(lc.early) }) // first: the dialer checks it when ringing comes
 		lc.ringOnce.Do(func() { close(lc.ringing) })
 	case CallStateEnded, CallStateFailed:
 		lc.imsDoneOnce.Do(func() { close(lc.imsDone) })
@@ -500,7 +505,7 @@ func (m *callManager) runIncoming(lc *lineCall, call imsCall, from string) {
 	m.show(lc, &liveCall{Dir: "in", Phase: "talking", Phone: win.user, Peer: shownNumber(from)})
 	stopWatch = m.watchPhone(lc, leg, dlg, phoneTarget(dlg.InviteResponse))
 	defer stopWatch()
-	m.bridgeAndWait(lc, call, leg, dlg.Context().Done(), byePhone)
+	m.bridgeAndWait(lc, call, leg, nil, dlg.Context().Done(), byePhone)
 }
 
 // --- Outgoing from a phone ---
@@ -562,18 +567,50 @@ func (m *callManager) outgoingCall(req *sip.Request, tx sip.ServerTransaction, u
 		c, err := m.dialer.Dial(dialCtx, num)
 		resCh <- dialResult{call: c, err: err}
 	}()
-	ringing := lc.ringing
+	ringing, early := lc.ringing, lc.early
+	var earlyAudio *earlyBridge
+	defer func() { earlyAudio.stop() }()
 	for {
 		select {
 		case <-ringing:
 			ringing = nil
-			_ = dlg.Respond(180, "Ringing", nil)
+			select {
+			case <-lc.early:
+				continue // early media: the 183 goes instead of a 180
+			default:
+			}
+			if earlyAudio == nil {
+				_ = dlg.Respond(180, "Ringing", nil)
+			}
+		case <-early:
+			early, ringing = nil, nil
+			lc.mu.Lock()
+			call := lc.ims
+			lc.mu.Unlock()
+			if call == nil {
+				_ = dlg.Respond(180, "Ringing", nil)
+				continue
+			}
+			eb, err := m.startEarlyBridge(lc, call, leg)
+			if err != nil {
+				m.logger.Info("outgoing: early media not carried, the phone rings by itself", "err", err)
+				_ = dlg.Respond(180, "Ringing", nil)
+				continue
+			}
+			earlyAudio = eb
+			// 183 with the answer: the phone plays the network's tones and
+			// announcements ("the number is not available") instead of its own
+			// ringback. The same answer goes again in the 200.
+			_ = dlg.Respond(183, "Session Progress", answer, sip.NewHeader("Content-Type", "application/sdp"))
+			m.logger.Info("outgoing: early media from the network to the phone", "to", maskNumber(num))
 		case <-dlg.Context().Done():
 			m.logger.Info("outgoing: cancelled by the phone", "to", maskNumber(num))
+			earlyAudio.stop()
 			m.cancelDial(lc, dialCancel, resCh)
 			return
 		case r := <-resCh:
 			if r.err != nil {
+				earlyAudio.stop()
 				code, reason := sipCodeFromDialErr(r.err)
 				m.logger.Info("outgoing: not connected", "to", maskNumber(num), "code", code, "err", r.err)
 				_ = dlg.Respond(code, reason, nil)
@@ -591,7 +628,9 @@ func (m *callManager) outgoingCall(req *sip.Request, tx sip.ServerTransaction, u
 			m.show(lc, &liveCall{Dir: "out", Phase: "talking", Phone: user, Peer: num})
 			stopWatch := m.watchPhone(lc, leg, dlg, phoneTarget(req))
 			defer stopWatch()
-			m.bridgeAndWait(lc, r.call, leg, dlg.Context().Done(), func() {
+			eb := earlyAudio
+			earlyAudio = nil // the call owns it now
+			m.bridgeAndWait(lc, r.call, leg, eb, dlg.Context().Done(), func() {
 				stopWatch()
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -600,6 +639,55 @@ func (m *callManager) outgoingCall(req *sip.Request, tx sip.ServerTransaction, u
 			return
 		}
 	}
+}
+
+// earlyBridge carries the network's early media to the phone before the
+// answer: the network's tones and announcements one way; the phone's
+// microphone reaches the network only once the callee answers (open). On the
+// answer the same bridge goes on as the call's: stopping it would close the
+// phone's RTP socket (rtpLeg.Run).
+type earlyBridge struct {
+	net    *gatedLeg
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (m *callManager) startEarlyBridge(lc *lineCall, call imsCall, leg *rtpLeg) (*earlyBridge, error) {
+	netLeg, err := networkLeg(call, m.logger)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(lc.ctx)
+	eb := &earlyBridge{net: &gatedLeg{netAudio: netLeg}, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(eb.done)
+		runBridge(ctx, eb.net, leg, m.sip.JitterFrames, m.logger)
+	}()
+	return eb, nil
+}
+
+// stop ends the early bridge and waits for it. A nil bridge, or one handed
+// on to the call, is a no-op.
+func (eb *earlyBridge) stop() {
+	if eb == nil || eb.cancel == nil {
+		return
+	}
+	eb.cancel()
+	<-eb.done
+	eb.cancel = nil
+}
+
+// gatedLeg is a network leg that takes nothing from the phone until open.
+type gatedLeg struct {
+	netAudio
+	open atomic.Bool
+}
+
+func (g *gatedLeg) WriteFrame(ctx context.Context, pcm []int16) error {
+	if !g.open.Load() {
+		return nil
+	}
+	return g.netAudio.WriteFrame(ctx, pcm)
 }
 
 // cancelDial handles a phone giving up before the answer: CANCEL to the
@@ -839,15 +927,20 @@ func (m *callManager) internalCall(req *sip.Request, tx sip.ServerTransaction, u
 
 // bridgeAndWait carries the audio between the network and the phone until
 // either side ends the call.
-func (m *callManager) bridgeAndWait(lc *lineCall, call imsCall, leg *rtpLeg, phoneGone <-chan struct{}, byePhone func()) {
-	netLeg, err := newIMSLeg(call, m.logger)
-	if err != nil {
-		m.logger.Error("bridge: network media", "err", err)
-		m.hangupNet(call)
-		byePhone()
-		return
+func (m *callManager) bridgeAndWait(lc *lineCall, call imsCall, leg *rtpLeg, early *earlyBridge, phoneGone <-chan struct{}, byePhone func()) {
+	var netLeg netAudio
+	if early != nil {
+		netLeg = early.net.netAudio
+	} else {
+		var err error
+		if netLeg, err = networkLeg(call, m.logger); err != nil {
+			m.logger.Error("bridge: network media", "err", err)
+			m.hangupNet(call)
+			byePhone()
+			return
+		}
 	}
-	m.logger.Info("bridge: audio", "network", netLeg.describe(), "phone", lc.format.Name)
+	m.logger.Info("bridge: audio", "network", netLeg.describe(), "phone", lc.format.Name, "after_early_media", early != nil)
 	leg.setDTMFHandler(func(d byte) {
 		select {
 		case lc.dtmf <- d:
@@ -855,9 +948,16 @@ func (m *callManager) bridgeAndWait(lc *lineCall, call imsCall, leg *rtpLeg, pho
 		}
 	})
 	go m.dtmfSender(lc, call)
-	bctx, bcancel := context.WithCancel(lc.ctx)
+	bcancel := context.CancelFunc(func() {})
+	if early != nil {
+		early.net.open.Store(true) // the phone's voice to the network from now on
+		bcancel = early.stop
+	} else {
+		var bctx context.Context
+		bctx, bcancel = context.WithCancel(lc.ctx)
+		go runBridge(bctx, netLeg, leg, m.sip.JitterFrames, m.logger)
+	}
 	defer bcancel()
-	go runBridge(bctx, netLeg, leg, m.sip.JitterFrames, m.logger)
 
 	var maxCall <-chan time.Time
 	if m.cfg.MaxCallSec > 0 {

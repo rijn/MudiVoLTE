@@ -5,12 +5,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/emiago/sipgo/sip"
-
 	"github.com/xarvel/MudiVoLTE/volte/sipnet"
 )
 
@@ -165,7 +165,7 @@ func (c *Client) subscribeRequest(s *session, sub *subscription, expires time.Du
 		to += ";tag=" + sub.remoteTag
 	}
 	r := sipnet.NewRequest("SUBSCRIBE", strings.Trim(sub.target, "<>")).
-		Add("Via", "SIP/2.0/TCP "+s.sa.UE.Addr.String()+":"+strconv.Itoa(int(s.sa.UE.PortS))+";branch="+sipnet.NewBranch()).
+		Add("Via", "SIP/2.0/TCP "+netip.AddrPortFrom(s.sa.UE.Addr, s.sa.UE.PortS).String()+";branch="+sipnet.NewBranch()).
 		Add("Max-Forwards", "70")
 	for _, rt := range sub.routes {
 		r.Add("Route", rt)
@@ -227,7 +227,7 @@ func readReginfo(body []byte, contactHostPort string) (regNews, error) {
 			continue
 		}
 		for _, ct := range r.Contacts {
-			if ct.Event != "shortened" || !strings.Contains(ct.URI, contactHostPort) {
+			if ct.Event != "shortened" || !sameContact(ct.URI, contactHostPort) {
 				continue
 			}
 			n, err := strconv.ParseUint(strings.TrimSpace(ct.Expires), 10, 64)
@@ -244,7 +244,7 @@ func readReginfo(body []byte, contactHostPort string) (regNews, error) {
 func (ri *reginfo) ended(contactHostPort string) string {
 	for _, r := range ri.Registrations {
 		for _, ct := range r.Contacts {
-			if strings.Contains(ct.URI, contactHostPort) && ct.State == "terminated" {
+			if sameContact(ct.URI, contactHostPort) && ct.State == "terminated" {
 				return "contact " + ct.Event
 			}
 		}
@@ -253,7 +253,7 @@ func (ri *reginfo) ended(contactHostPort string) string {
 		if r.State == "terminated" {
 			mine := false
 			for _, ct := range r.Contacts {
-				mine = mine || strings.Contains(ct.URI, contactHostPort)
+				mine = mine || sameContact(ct.URI, contactHostPort)
 			}
 			if mine || len(r.Contacts) == 0 {
 				return "registration terminated"
@@ -305,7 +305,7 @@ func (c *Client) onRegNotify(conn *sipnet.Conn, req *sip.Request) {
 		c.mu.Unlock()
 		return
 	}
-	hostport := s.sa.UE.Addr.String() + ":" + strconv.Itoa(int(s.sa.UE.PortS))
+	hostport := netip.AddrPortFrom(s.sa.UE.Addr, s.sa.UE.PortS).String() // [v6]:port for IPv6
 	// The end of a subscription we have replaced says nothing about the
 	// registration, and its expiry is not ours any more.
 	current := s.sub != nil && req.CallID() != nil && req.CallID().Value() == s.sub.callID

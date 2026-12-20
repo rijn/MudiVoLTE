@@ -19,5 +19,9 @@ Not covered by the PolyForm license:
 - Third-party components linked into mudi-imsd. They keep their own licenses:
   the list is in package/THIRD_PARTY.md and the texts are in package/licenses/
   (on the router both are under /usr/share/doc/mudi-volte/).
+- src/kmod/: the Linux kernel module mudi_voicemem, under the GNU General
+  Public License version 2 only (src/kmod/LICENSE), as Linux requires of
+  its modules. In the package it is /usr/lib/mudi-volte/mudi_voicemem.ko,
+  with the terms in /usr/share/doc/mudi-volte/mudi_voicemem.LICENSE.
 - docs/RFC4867_RTP_payload_AMR_AMR-WB.txt: an IETF RFC, copied unchanged under
   the terms stated in the document itself.

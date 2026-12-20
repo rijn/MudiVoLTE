@@ -3,6 +3,8 @@ package sipnet
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -90,4 +92,16 @@ func Token(n int) string {
 		panic(err)
 	}
 	return hex.EncodeToString(b)
+}
+
+// HostOf is the host of a host:port, without the brackets of an IPv6
+// address ("[2001:db8::1]:5060" → "2001:db8::1").
+func HostOf(hostport string) string {
+	if ap, err := netip.ParseAddrPort(hostport); err == nil {
+		return ap.Addr().String()
+	}
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
+	}
+	return hostport
 }

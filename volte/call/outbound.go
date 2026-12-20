@@ -36,7 +36,7 @@ func (m *Manager) DialWith(target string, local netip.AddrPort, attach func(*Cal
 		impu = b.Preferred
 	}
 	c := newCall(m, Outbound)
-	c.callID = sipnet.Token(12) + "@" + strings.Split(m.reg.SentBy(), ":")[0]
+	c.callID = sipnet.Token(12) + "@" + sipnet.HostOf(m.reg.SentBy())
 	c.localTag = sipnet.Token(6)
 	c.localURI = "<" + impu + ">"
 	c.remoteURI = "<" + target + ">"
@@ -71,6 +71,7 @@ func (c *Call) newInviteLocked() *sipnet.Request {
 		Add("P-Preferred-Service", "urn:urn-7:3gpp-service.ims.icsi.mmtel").
 		Add("P-Preferred-Identity", c.localURI).
 		Add("Supported", "100rel, timer").
+		Add("P-Early-Media", "supported"). // RFC 5009: the network may authorize early media
 		Add("Session-Expires", strconv.Itoa(max(sessionExpiresDefault, floor)))
 	if floor > 0 {
 		r.Add("Min-SE", strconv.Itoa(floor))
@@ -241,12 +242,35 @@ func (c *Call) onProvisional(conn *sipnet.Conn, res *sip.Response) {
 			}
 		}()
 	}
+	if v := headerValue(res, "P-Early-Media"); v != "" {
+		c.mu.Lock()
+		c.earlyOK = EarlyMediaAuthorized(v)
+		c.mu.Unlock()
+	}
+	c.mu.Lock()
+	early := media && c.earlyOK
+	c.mu.Unlock()
 	switch {
-	case res.StatusCode == 183 && media:
+	case (res.StatusCode == 183 || res.StatusCode == 180) && early:
+		// The network sends tones or an announcement the caller is to hear.
 		c.setState(StateEarly, "")
-	case res.StatusCode == 180:
+	case res.StatusCode == 183 && media, res.StatusCode == 180:
+		// No early media for the caller: the phone plays its own ringback.
 		c.setState(StateRinging, "")
 	}
+}
+
+// EarlyMediaAuthorized tells whether a P-Early-Media header lets the network's
+// early media reach the caller (RFC 5009 §8): sendrecv or sendonly for any of
+// the media lines. inactive, recvonly, gated and supported do not.
+func EarlyMediaAuthorized(v string) bool {
+	for _, p := range strings.Split(v, ",") {
+		switch strings.ToLower(strings.TrimSpace(p)) {
+		case "sendrecv", "sendonly":
+			return true
+		}
+	}
+	return false
 }
 
 // ackNon2xx is the ACK for a failed INVITE: same branch, sent hop by hop

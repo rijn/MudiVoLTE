@@ -264,6 +264,16 @@ class Helper(unittest.TestCase):
         self.assertEqual(run.calls(), SETUP + ["start", "event 1", "stop", "event 2", "release"])
         self.assertIn("stdin is closed", run.stderr())
 
+    def test_ipv6(self):
+        # An IMS APN that is IPv6 only: the library takes version 6.
+        run = self.call("1", "2", "ipv6")
+        run.expect("ready", subscription=1, profile=2, family="ipv6")
+        run.expect("net_up")
+        run.stop()
+        run.stopped()
+        run.end(0)
+        self.assertEqual(run.calls()[3], "param 11 num=6 buf=null")
+
     def test_ipv4_and_another_profile(self):
         run = self.call("1", "5", "ipv4")
         run.expect("ready", subscription=1, profile=5, family="ipv4")
@@ -522,7 +532,7 @@ class Helper(unittest.TestCase):
         for args in ([], ["1"], ["1", "2"], ["1", "2", "ipv4", "more"], ["3", "2", "ipv4"],
                      ["-1", "2", "ipv4"], ["x", "2", "ipv4"], ["", "2", "ipv4"], ["1", "0", "ipv4"],
                      ["1", "256", "ipv4"], ["1", "1001", "ipv4"], ["1", "+2", "ipv4"], ["1", " 2", "ipv4"],
-                     ["1", "2x", "ipv4"], ["1", "2", "ipv6"], ["1", "2", "10"], ["1", "2", "IPV4"],
+                     ["1", "2x", "ipv4"], ["1", "2", "ipv5"], ["1", "2", "10"], ["1", "2", "IPV4"],
                      ["1", "2", ""], ["check", "2", "ipv4"], ["check", "more"], ["help"]):
             with self.subTest(args=args):
                 run = self.start(*args)

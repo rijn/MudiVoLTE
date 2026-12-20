@@ -54,7 +54,8 @@ spool_dir() {
 
 build_config() {
 	local incoming dial country codecs ring_sec echo_ext listen port tls_port provision_port log_level
-	local push_login push_password push_url push_domain ipsec_tool
+	local push_login push_password push_url push_domain ipsec_tool ims_family
+	local ims_apn ims_profile pcscf_port imei domain smsc
 	config_get incoming main incoming all
 	config_get dial main dial '*'
 	config_get country main country ''
@@ -76,8 +77,22 @@ build_config() {
 	config_get push_url main push_url ''
 	config_get push_domain main push_domain ''
 	config_get ipsec_tool main ipsec_tool ''
+	config_get ims_family main ims_family ''
+	config_get voice main voice ''
+	config_get_bool IMS_SMS main ims_sms 0
+	# Settings for an operator that needs them; empty = found by itself.
+	config_get ims_apn main ims_apn ''
+	config_get ims_profile main ims_profile ''
+	config_get pcscf_port main pcscf_port ''
+	config_get imei main imei ''
+	config_get domain main domain ''
+	config_get smsc main smsc ''
 	PCSCF=''
 	config_list_foreach main pcscf collect PCSCF
+	OFFERS=''
+	config_list_foreach main ipsec_offers collect OFFERS
+	NET_CODECS=''
+	config_list_foreach main net_codecs collect NET_CODECS
 	[ -n "$listen" ] || listen=$(uci -q get network.lan.ipaddr)
 	listen=${listen%%/*}
 
@@ -96,6 +111,19 @@ build_config() {
 	# shellcheck disable=SC2086
 	[ -n "$PCSCF" ] && add_list pcscf $PCSCF
 	[ -n "$ipsec_tool" ] && json_add_string ipsec_tool "$ipsec_tool"
+	[ -n "$ims_family" ] && json_add_string ims_family "$ims_family"
+	[ -n "$voice" ] && json_add_string voice "$voice"
+	[ "$IMS_SMS" = 1 ] && json_add_boolean ims_sms 1
+	[ -n "$ims_apn" ] && json_add_string ims_apn "$ims_apn"
+	[ -n "$ims_profile" ] && json_add_int ims_profile "$ims_profile"
+	[ -n "$pcscf_port" ] && json_add_int pcscf_port "$pcscf_port"
+	[ -n "$imei" ] && json_add_string imei "$imei"
+	[ -n "$domain" ] && json_add_string domain "$domain"
+	[ -n "$smsc" ] && json_add_string smsc "$smsc"
+	# shellcheck disable=SC2086
+	[ -n "$OFFERS" ] && add_list ipsec_offers $OFFERS
+	# shellcheck disable=SC2086
+	[ -n "$NET_CODECS" ] && add_list codecs $NET_CODECS
 	json_add_string state_file "$RUNDIR/state.json"
 	json_add_string phones_file "$RUNDIR/phones.json"
 	json_add_string sms_inbox /etc/mudi-volte/sms-inbox.jsonl

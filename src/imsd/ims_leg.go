@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"sync"
 	"time"
 
@@ -33,6 +34,7 @@ type imsLeg struct {
 	tsStep uint32
 
 	frames, bad uint32
+	writeErrs   uint32 // under wmu
 }
 
 func newIMSLeg(call imsMedia, logger *slog.Logger) (*imsLeg, error) {
@@ -170,7 +172,20 @@ func (l *imsLeg) WriteFrame(ctx context.Context, pcm []int16) error {
 	l.seq++
 	l.ts += l.tsStep
 	l.wmu.Unlock()
-	// The transport rewrites SSRC and seq; write errors (end of call) are not fatal.
-	_ = l.call.WriteRTP(ctx, append(rtp, payload...))
+	// The transport rewrites SSRC and seq; write errors (end of call) are
+	// not fatal. The first one of a call is logged all the same: a socket
+	// that cannot send (no route to the SBC) means the far end hears
+	// nothing, and the log would not show it otherwise.
+	var oe *net.OpError
+	if err := l.call.WriteRTP(ctx, append(rtp, payload...)); err != nil && ctx.Err() == nil &&
+		errors.As(err, &oe) && !errors.Is(err, net.ErrClosed) {
+		l.wmu.Lock()
+		l.writeErrs++
+		first := l.writeErrs == 1
+		l.wmu.Unlock()
+		if first && l.logger != nil {
+			l.logger.Warn("call: audio to the network is not sent", "err", err)
+		}
+	}
 	return nil
 }

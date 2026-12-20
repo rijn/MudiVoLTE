@@ -292,7 +292,7 @@ func (s *Service) message(ctx context.Context, target string, body []byte, inRep
 	}
 	r.Add("From", "<"+impu+">;tag="+sipnet.Token(6)).
 		Add("To", "<"+target+">").
-		Add("Call-ID", sipnet.Token(12)+"@"+strings.Split(s.reg.SentBy(), ":")[0]).
+		Add("Call-ID", sipnet.Token(12)+"@"+sipnet.HostOf(s.reg.SentBy())).
 		Add("CSeq", "1 MESSAGE").
 		Add("P-Preferred-Identity", "<"+impu+">").
 		Add("Request-Disposition", "no-fork").

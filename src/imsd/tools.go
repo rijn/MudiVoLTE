@@ -8,6 +8,7 @@ package main
 //	mudi-imsd -config FILE phone-url [-ttl SECONDS] LOGIN
 //	                                            new one-time phone setup link (QR)
 //	mudi-imsd qr [-svg | -png FILE] TEXT        QR code to the terminal, SVG or PNG
+//	mudi-imsd builtin-check [MODULE [DIAG]]     can voice=builtin work here? (setup runs it)
 //	mudi-imsd version                           build version
 
 import (
@@ -70,6 +71,21 @@ func runTool(configPath string, args []string) int {
 		return 0
 	case "screen-qr":
 		return runScreenQR(args[1:])
+	case "builtin-check":
+		c := &Config{}
+		module, helper := c.voiceModule(), c.diagHelper()
+		if len(args) > 1 && args[1] != "" {
+			module = args[1]
+		}
+		if len(args) > 2 && args[2] != "" {
+			helper = args[2]
+		}
+		if err := builtinCheck(module, helper, true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println("voice=builtin can run on this router")
+		return 0
 	case "qr":
 		svg := len(args) == 3 && args[1] == "-svg"
 		png := len(args) == 4 && args[1] == "-png"
@@ -98,7 +114,7 @@ func runTool(configPath string, args []string) int {
 		}
 		return 0
 	}
-	fmt.Fprintf(os.Stderr, "unknown command %q (status | missed | phone-url | qr | screen-qr | version)\n", args[0])
+	fmt.Fprintf(os.Stderr, "unknown command %q (status | missed | phone-url | qr | screen-qr | builtin-check | version)\n", args[0])
 	return 2
 }
 

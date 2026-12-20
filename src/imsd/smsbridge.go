@@ -483,15 +483,29 @@ func failReason(raw []byte) string {
 	return "no reason given"
 }
 
-// gsmPlain reports whether smsd can send the text in the GSM alphabet: plain
-// ASCII and line breaks, without the backquote the alphabet lacks. Anything
-// else goes as UCS-2, as GL's sendsms does for text outside its charset.
+// gsmLatin1 are the letters and signs of the GSM default alphabet (TS 23.038
+// §6.2.1) beyond ASCII that are in Latin-1 as well: smsd turns UTF-8 text
+// into the GSM alphabet through Latin-1, so these go as GSM 7-bit (160
+// characters an SMS) and not as UCS-2 (70). The Greek capitals and ¤ of the
+// alphabet are not in Latin-1 and go as UCS-2.
+const gsmLatin1 = "@£$¥èéùìòÇØøÅåÆæßÉ¡ÄÖÑÜ§¿äöñüà"
+
+// gsmPlain reports whether smsd can send the text in the GSM alphabet: ASCII
+// without the backquote the alphabet lacks, line breaks and gsmLatin1.
+// Anything else goes as UCS-2, as GL's sendsms does for text outside its
+// charset.
 func gsmPlain(s string) bool {
 	for _, r := range s {
 		if r == '\n' || r == '\r' {
 			continue
 		}
-		if r < ' ' || r > '~' || r == '`' {
+		if r > '~' {
+			if !strings.ContainsRune(gsmLatin1, r) {
+				return false
+			}
+			continue
+		}
+		if r < ' ' || r == '`' {
 			return false
 		}
 	}

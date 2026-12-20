@@ -70,7 +70,9 @@ jobs:
             package/files/usr/share/mudi-screen/apps/volte/app.sh \
             package/tests/run.sh package/toolchain/*.sh scripts/*.sh
       - name: Setup, restore and display lifecycle
-        run: python3 package/tests/lifecycle.test.py
+        run: |
+          python3 package/tests/lifecycle.test.py
+          python3 package/tests/builtin_setup.test.py
 
   web:
     name: GL admin panel page
