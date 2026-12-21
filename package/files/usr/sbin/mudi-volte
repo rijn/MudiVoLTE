@@ -10,6 +10,7 @@
 #   mudi-volte push [login NAME | off]
 #   mudi-volte logs [-f | -a]
 #   mudi-volte start | stop | restart
+#   mudi-volte mode [external | builtin] [-y] [--detach]
 #   mudi-volte modem [status | builtin [-y] [--detach]]
 #   mudi-volte uninstall [-y] [--keep-config]
 #   mudi-volte report [LINES]
@@ -41,7 +42,7 @@ die() {
 }
 
 usage() {
-	sed -n '2,15s/^# \{0,1\}//p' "$0"
+	sed -n '3,17s/^# \{0,1\}//p' "$0"
 	exit "${1:-0}"
 }
 
@@ -152,6 +153,8 @@ at_set() {
 ims_mode() { at 'AT+QCFG="ims"' | sed -n 's/.*+QCFG: "ims",\([0-9]\).*/\1/p' | head -n 1; }
 voice_disable() { at 'AT+QCALLCFG="voice_disable"' | sed -n 's/.*"voice_disable",\([0-9]\).*/\1/p' | head -n 1; }
 mode_pref() { at 'AT+QNWPREFCFG="mode_pref"' | sed -n 's/.*"mode_pref",\([A-Z0-9:]*\).*/\1/p' | head -n 1; }
+# 5G standalone: 0 allowed, 1 off, 2 the other way round (NSA off).
+nr5g_disable() { at 'AT+QNWPREFCFG="nr5g_disable_mode"' | sed -n 's/.*"nr5g_disable_mode",\([0-9]\).*/\1/p' | head -n 1; }
 voice_domain() { at 'AT+QNWPREFCFG="voice_domain"' | sed -n 's/.*"voice_domain",\([0-9]\).*/\1/p' | head -n 1; }
 ue_usage() { at 'AT+QNWPREFCFG="ue_usage_setting"' | sed -n 's/.*"ue_usage_setting",\([0-9]\).*/\1/p' | head -n 1; }
 
@@ -168,6 +171,16 @@ voice_settings_ok() { [ "$(voice_domain)" = "$VOICE_DOMAIN" ] && [ "$(ue_usage)"
 set_voice_settings() {
 	set_value ue_usage_setting 'QNWPREFCFG="ue_usage_setting"' "$UE_USAGE" "$(ue_usage)" &&
 		set_value voice_domain 'QNWPREFCFG="voice_domain"' "$VOICE_DOMAIN" "$(voice_domain)"
+}
+
+# lte_lock: --lte-only, no 3G and no 5G standalone, so that the modem always
+# has the LTE that calls need; 5G NSA stays. Writes what differs; the caller
+# declares undo.
+lte_lock() {
+	local mp sa
+	mp=$(mode_pref) sa=$(nr5g_disable)
+	{ [ "$mp" = LTE:NR5G ] || set_value mode_pref 'QNWPREFCFG="mode_pref"' LTE:NR5G "$mp"; } &&
+		{ [ "$sa" = 1 ] || set_value nr5g_disable_mode 'QNWPREFCFG="nr5g_disable_mode"' 1 "$sa"; }
 }
 
 # set_value NAME SETTING VALUE OLD: one write of setup, AT+SETTING,VALUE.
@@ -275,6 +288,10 @@ save_orig() {
 	if ! grep -q '^ue_usage=' "$ORIG"; then
 		v=$(ue_usage)
 		[ -n "$v" ] && echo "ue_usage=$v" >>"$ORIG"
+	fi
+	if ! grep -q '^nr5g_disable=' "$ORIG"; then
+		v=$(nr5g_disable)
+		[ -n "$v" ] && echo "nr5g_disable=$v" >>"$ORIG"
 	fi
 }
 
@@ -742,7 +759,7 @@ builtin_switch() {
 	# modem firmware or a package without the builtin parts would leave the
 	# router restarted into a mode with no calls.
 	why=$($IMSD builtin-check 2>&1 >/dev/null) ||
-		die "voice=builtin cannot run on this router: ${why:-the check failed}. Nothing was changed; 'uci delete mudi-volte.main.voice && uci commit mudi-volte && mudi-volte setup' sets up the line the usual way"
+		die "voice=builtin cannot run on this router: ${why:-the check failed}. Nothing was changed; 'mudi-volte mode external' sets up the line the usual way"
 	mode=$(ims_mode)
 	[ -n "$mode" ] || die "the modem is not answering; nothing was changed"
 	vd=$(voice_disable) vdom=$(voice_domain) ue=$(ue_usage)
@@ -847,15 +864,16 @@ cmd_setup() {
 		say "The modem is already in External VoLTE mode."
 		[ -s "$ORIG" ] || made_orig=1
 		save_orig
-		local cycle=0 mp
+		local cycle=0 writes
 		if ! voice_settings_ok; then
 			say "Switching the modem to IMS-only voice (no 3G fallback for calls)."
 			set_voice_settings || setup_failed
 			cycle=1
 		fi
-		if [ "$lte_only" = 1 ] && mp=$(mode_pref) && [ "$mp" != LTE:NR5G ]; then
-			set_value mode_pref 'QNWPREFCFG="mode_pref"' LTE:NR5G "$mp" || setup_failed
-			cycle=1
+		if [ "$lte_only" = 1 ]; then
+			writes=$undo
+			lte_lock || setup_failed
+			[ "$undo" = "$writes" ] || cycle=1
 		fi
 		# Only once the modem took every value, as below.
 		power_saving_off
@@ -891,7 +909,7 @@ EOF
 	set_value ims 'QCFG="ims"' 2 "$mode" &&
 		set_value voice_disable 'QCALLCFG="voice_disable"' 3 "$(voice_disable)" &&
 		set_voice_settings &&
-		{ [ "$lte_only" = 0 ] || set_value mode_pref 'QNWPREFCFG="mode_pref"' LTE:NR5G "$(mode_pref)"; } ||
+		{ [ "$lte_only" = 0 ] || lte_lock; } ||
 		setup_failed
 	power_saving_off
 	uci set mudi-volte.main.enabled=1
@@ -1033,12 +1051,69 @@ cmd_sms() {
 	env ${zone:+TZ="$zone"} $IMSD sms $json "${spool:-/etc/spool/sms/incoming}" "$SMS_INBOX"
 }
 
+# line_mode: who carries the calls. external: mudi-imsd is the IMS client
+# (External VoLTE Stack, the default); builtin: the modem's own VoLTE
+# (voice=builtin).
+line_mode() {
+	if [ "$(uci -q get mudi-volte.main.voice)" = builtin ]; then echo builtin; else echo external; fi
+}
+
+set_line_mode() {
+	if [ "$1" = builtin ]; then
+		uci set mudi-volte.main.voice=builtin
+	else
+		uci -q delete mudi-volte.main.voice
+	fi
+	uci commit mudi-volte
+}
+
+# mode [external | builtin] [-y] [--detach]: show the mode of the line, or
+# switch it: the setting and the modem together, with one restart of the
+# router. When setup stops (a modem that refuses a value, a "no" to its
+# question) the setting goes back too, and the line works on as before.
+cmd_mode() {
+	local want='' old why background=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		-y | --yes) YES=1 ;;
+		--detach) background=1 ;;
+		external | builtin) want=$1 ;;
+		*) die "usage: mudi-volte mode [external | builtin] [-y] [--detach]" ;;
+		esac
+		shift
+	done
+	old=$(line_mode)
+	if [ -z "$want" ]; then
+		say "$old"
+		return 0
+	fi
+	# Told at once, also to the web pages and the touchscreen.
+	if [ "$want" = builtin ]; then
+		why=$($IMSD builtin-check 2>&1 >/dev/null) ||
+			die "the built-in mode cannot run on this router: ${why:-the check failed}. Nothing was changed"
+	fi
+	if [ "$background" = 1 ]; then
+		detach mode "$want" -y
+		return 0
+	fi
+	set_line_mode "$want"
+	# A shell of its own: setup ends it when it stops.
+	if (cmd_setup); then
+		return 0
+	fi
+	set_line_mode "$old"
+	# On stdout: the web pages show the last line of stderr, the reason.
+	say "The line stays in the $old mode."
+	return 1
+}
+
 cmd_modem() {
 	case "${1:-status}" in
 	status)
 		say "IMS mode:      $(ims_mode) (2 = External VoLTE stack, as mudi-volte needs)"
 		say "voice_disable: $(voice_disable)"
 		say "mode_pref:     $(mode_pref)"
+		say "5G SA:         $([ "$(nr5g_disable)" = 1 ] && echo off || echo allowed)"
 		say "voice_domain:  $(voice_domain) (1 = IMS voice only, as mudi-volte sets)"
 		say "ue_usage:      $(ue_usage) (1 = data centric)"
 		if [ -s "$ORIG" ]; then say "Saved original: $(tr '\n' ' ' <"$ORIG")"; fi
@@ -1087,14 +1162,14 @@ $undo"
 # by then are set back, so that the External VoLTE line keeps working after a
 # restart too. MODE_BEFORE keeps the modem's mode from before (2 = external).
 modem_give_back() {
-	local mode ims vd mp vdom ue cur='' undo=''
+	local mode ims vd mp vdom ue sa cur='' cursa='' undo=''
 	mode=$(ims_mode)
 	MODE_BEFORE=$mode
 	if [ -z "$mode" ]; then
 		warn "the modem is not answering"
 		return 1
 	fi
-	ims=$(orig ims) vd=$(orig voice_disable) mp=$(orig mode_pref) vdom=$(orig voice_domain) ue=$(orig ue_usage)
+	ims=$(orig ims) vd=$(orig voice_disable) mp=$(orig mode_pref) vdom=$(orig voice_domain) ue=$(orig ue_usage) sa=$(orig nr5g_disable)
 	if [ ! -s "$ORIG" ]; then
 		[ "$mode" = 2 ] || return 0 # setup never switched it: nothing to give back
 		ims=0 vd=3 vdom=3 ue=0      # external without a backup: the same factory fallback as save_orig
@@ -1103,9 +1178,14 @@ modem_give_back() {
 		cur=$(mode_pref)
 		[ "$mp" = "$cur" ] && mp=''
 	fi
+	if [ -n "$sa" ]; then
+		cursa=$(nr5g_disable)
+		[ "$sa" = "$cursa" ] && sa=''
+	fi
 	if give_back ims 'QCFG="ims"' "${ims:-0}" "$mode" &&
 		give_back voice_disable 'QCALLCFG="voice_disable"' "${vd:-3}" "$(voice_disable)" &&
 		{ [ -z "$mp" ] || give_back mode_pref 'QNWPREFCFG="mode_pref"' "$mp" "$cur"; } &&
+		{ [ -z "$sa" ] || give_back nr5g_disable_mode 'QNWPREFCFG="nr5g_disable_mode"' "$sa" "$cursa"; } &&
 		{ [ -z "$vdom" ] || give_back voice_domain 'QNWPREFCFG="voice_domain"' "$vdom" "$(voice_domain)"; } &&
 		{ [ -z "$ue" ] || give_back ue_usage_setting 'QNWPREFCFG="ue_usage_setting"' "$ue" "$(ue_usage)"; }; then
 		# Committed at once: after a removal by opkg the router restarts by the
@@ -1279,6 +1359,10 @@ logs | log)
 	fi
 	;;
 start | stop | restart) $INIT "$1" ;;
+mode)
+	shift
+	cmd_mode "$@"
+	;;
 modem)
 	shift
 	cmd_modem "$@"

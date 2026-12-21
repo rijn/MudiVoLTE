@@ -24,6 +24,8 @@
 				"/usr/sbin/mudi-volte missed clear": [ "exec" ],
 				"/usr/sbin/mudi-volte setup --detach": [ "exec" ],
 				"/usr/sbin/mudi-volte setup --detach *": [ "exec" ],
+				"/usr/sbin/mudi-volte mode external --detach": [ "exec" ],
+				"/usr/sbin/mudi-volte mode builtin --detach": [ "exec" ],
 				"/usr/sbin/mudi-volte modem builtin --detach": [ "exec" ]
 			},
 			"uci": [ "mudi-volte" ]

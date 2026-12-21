@@ -1,4 +1,7 @@
 # mudi-volte: a firmware update that keeps the settings keeps these too, so
-# that installing the package again brings the phone line back as it was.
+# that installing the package again brings the phone line back as it was, and
+# the service that installs it again (mudi-volte-restore).
 /etc/config/mudi-volte
 /etc/mudi-volte/
+/etc/init.d/mudi-volte-restore
+/etc/rc.d/S98mudi-volte-restore

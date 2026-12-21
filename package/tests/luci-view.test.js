@@ -125,6 +125,16 @@ async function main() {
 	assert.strictEqual(modal, null);
 	assert.strictEqual(reloads, 1);
 
+	// The switch of the mode.
+	await page.switchMode('builtin');
+	assert.deepStrictEqual(execs.pop(), ['/usr/sbin/mudi-volte', 'mode', 'builtin', '--detach']);
+	run('exit 1', 'mudi-volte: ' + refusal + '\nThe line stays in the external mode.\n');
+	await step();
+	assert.ok(text(modal.children).includes('The mode is not switched: ' + refusal), 'the reason of a failed switch');
+	ui.createHandlerFn = () => null;
+	assert.ok(/Now: External/.test(text(page.renderMode(false))) && /Switch to built-in/.test(text(page.renderMode(false))));
+	assert.ok(/Now: Built-in/.test(text(page.renderMode(true))) && /Switch to external/.test(text(page.renderMode(true))));
+
 	// A run that cannot start (one is running already): its error, no poll.
 	execAnswer = { code: 1, stderr: 'mudi-volte: a setup or a restore is running already\n' };
 	await page.giveBack();

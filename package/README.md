@@ -15,6 +15,7 @@ mudi-volte phone add NAME | del NAME | show NAME | list | url NAME | ext NAME NU
 mudi-volte push [login NAME | off]
 mudi-volte logs [-f | -a]
 mudi-volte start | stop | restart
+mudi-volte mode [external | builtin] [-y] [--detach]
 mudi-volte modem [status | builtin [-y] [--detach]]
 mudi-volte uninstall [-y] [--keep-config]
 mudi-volte version
@@ -23,7 +24,7 @@ mudi-volte version
 | Command | What it does |
 |---|---|
 | `setup` | Checks the router, the modem and the SIM, creates a phone account, switches the modem to External VoLTE mode with voice over IMS only, turns off the router's sleep mode and restarts the router once. When the modem refuses a value, setup sets back what it wrote and fails: no restart, and the service and the sleep settings stay as they were. `-y` answers the question itself. With `voice` `builtin` (experimental) it first checks that the mode can run here (`mudi-imsd builtin-check`: the kernel module against the running kernel, the modem firmware, the DIAG helper) and stops without touching the modem when it cannot; then it gives the modem its own VoLTE as that mode needs instead (`ims` 1, `voice_disable` 2, `voice_domain` 3, `ue_usage_setting` 0), turns off the sleep mode and restarts the router once; with the modem already so, it only starts the service |
-| `setup --lte-only` | Also keeps the modem on 4G/5G. Rarely needed: it costs the internet where only 3G reaches. `--keep-3g` is the default |
+| `setup --lte-only` | Also keeps the modem on 4G and 5G NSA (no 3G, no 5G standalone). Rarely needed: it costs the internet where only 3G reaches. `--keep-3g` is the default |
 | `status` | Is the SIM registered, which phones are connected, how many calls were missed |
 | `missed` | Incoming calls that no phone answered, newest first: time, number, reason |
 | `missed clear` | Empty the list of missed calls |
@@ -39,6 +40,7 @@ mudi-volte version
 | `push off` | Remove the account: iPhones get calls only while Linphone is open, Android phones while its service runs |
 | `logs` / `logs -f` / `logs -a` | Service log: last lines / follow / all |
 | `start` / `stop` / `restart` | Control the service |
+| `mode` / `mode external` / `mode builtin` | Show or switch who carries the calls: the router as the VoLTE client (the default) or the modem's own VoLTE (experimental). The router restarts once; a refused switch leaves the line as it was |
 | `modem status` | Modem settings, including the voice ones that setup changed |
 | `modem builtin` | Give VoLTE back to the modem's own client, restore the sleep settings, switch the service off and restart the router; the package stays. With `voice` `builtin` the line runs on the modem's own client: the modem is switched as `setup` does it, and the service stays on |
 | `uninstall` | What `modem builtin` does, and also remove the package with its settings and phones. `--keep-config` keeps `/etc/config/mudi-volte`. Removing the package with `opkg remove` or in LuCI > System > Software does the same, except the restart |
@@ -206,6 +208,7 @@ the network and the phones and keeps none of it.
 | `/etc/mudi-volte/push.json` | Push parameters of the phones (provider, app, token), by device; mode 0600 |
 | `/etc/mudi-volte/tls.crt`, `tls.key` | The router's certificate for SIP over TLS |
 | `/var/run/mudi-volte/links/` | The one-time links behind the QR codes, a file each (phone name, password check, expiry), gone after a reboot or a firmware update; mode 0700 |
+| `/etc/mudi-volte/package.ipk` | The installed package, for `/etc/init.d/mudi-volte-restore` after a firmware update |
 | `/etc/mudi-volte/modem.orig`, `lpm.orig` | Modem and sleep settings from before setup; uninstall restores them |
 | `/lib/upgrade/keep.d/mudi-volte` | Asks a GL firmware update with Keep Settings, and `sysupgrade -b`, to keep `/etc/config/mudi-volte` and `/etc/mudi-volte` |
 | `/var/log/mudi-volte.log` | Service log (about the last day; the system log keeps only minutes) |
@@ -232,5 +235,5 @@ correction does not move.
 | `control/` | opkg control files: package metadata and maintainer scripts |
 | `files/` | Everything installed on the router except the binary and the license files; `build.sh` gzips `www/views/` as the GL admin panel expects |
 | `tests/` | `run.sh`: the GL admin panel page with Vue 2 in node, and the LuCI page with LuCI's modules as stubs (needs node and npm) |
-| `toolchain/` | musl toolchain and AMR-WB libraries for the static build, and the license collector |
+| `toolchain/` | musl toolchain and AMR libraries for the static build, and the license collector |
 | `THIRD_PARTY.md`, `licenses/` | Third-party components inside `mudi-imsd` and their license texts |

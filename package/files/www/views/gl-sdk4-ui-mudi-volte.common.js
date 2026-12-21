@@ -77,12 +77,17 @@
 		error: 'Error, see the service log'
 	};
 
-	// The background runs of setup and give_back, as the page tells them.
+	// The background runs of setup, set_mode and give_back, as the page tells them.
 	var jobTexts = {
 		setup: {
 			running: 'If the router restarts, reconnect to its Wi-Fi in 2-3 minutes and open this page again.',
 			restarting: 'The router restarts now: reconnect to its Wi-Fi in 2-3 minutes and open this page again.',
 			failed: 'Setup failed: '
+		},
+		set_mode: {
+			running: 'Switching the modem. Once it has taken its settings, the router restarts.',
+			restarting: 'The router restarts in the other mode now: reconnect to its Wi-Fi in 2-3 minutes and open this page again.',
+			failed: 'The mode is not switched: '
 		},
 		give_back: {
 			running: 'Giving VoLTE back to the modem. Once the modem has taken its settings, the router restarts.',
@@ -165,7 +170,7 @@
 				confirm: null, // {text, action}
 				log: '',
 				logShown: false,
-				job: null // the background run of setup or give_back: {action, state, log, error}
+				job: null // the background run of setup, set_mode or give_back: {action, state, log, error}
 			};
 		},
 
@@ -366,6 +371,15 @@
 				this.ask('The modem\'s own VoLTE gets switched off and the router restarts once: Wi-Fi and the internet are down for 2-3 minutes. Continue?', function () {
 					act('setup').then(function () {
 						self.watchJob('setup');
+					}).catch(self.fail);
+				});
+			},
+
+			switchMode: function () {
+				var self = this, mode = this.status.mode === 'builtin' ? 'external' : 'builtin';
+				this.ask('Switch to the ' + (mode === 'builtin' ? 'built-in' : 'external') + ' mode and restart the router? Calls, Wi-Fi and the internet are down for 2-3 minutes.', function () {
+					act('set_mode', { mode: mode }).then(function () {
+						self.watchJob('set_mode');
 					}).catch(self.fail);
 				});
 			},
@@ -629,7 +643,23 @@
 					]),
 					this.logShown ? h('pre', { 'class': 'mv-log' }, this.log) : ''
 				]);
-				return h('div', [log, this.renderGiveBack(h)]);
+				// In the built-in mode the modem has its own VoLTE already.
+				return h('div', [this.renderMode(h), log, this.status.mode === 'builtin' ? '' : this.renderGiveBack(h)]);
+			},
+
+			renderMode: function (h) {
+				var builtin = this.status.mode === 'builtin';
+				var line = function (on, text) {
+					return h('p', { 'class': on ? '' : 'mv-note' }, [on ? h('b', 'Now: ') : '', text]);
+				};
+				return h('gl-card', { attrs: { title: 'Mode of the line' } }, [
+					line(!builtin, 'External: the router is the operator\'s VoLTE client. The default: calls connect faster, and the network\'s ringing and announcements are heard.'),
+					line(builtin, 'Built-in (experimental): the modem\'s own VoLTE carries the calls, as in a phone. For operators that do not accept the router as a client. A call connects about 2.5 seconds after the answer.'),
+					h('div', { 'class': 'mv-actions', style: 'justify-content:flex-start' }, [
+						this.button(h, builtin ? 'Switch to external and restart' : 'Switch to built-in and restart', this.switchMode, { disabled: this.jobBusy() })
+					]),
+					this.renderJob(h, 'set_mode')
+				]);
 			},
 
 			renderGiveBack: function (h) {
@@ -652,7 +682,7 @@
 				]);
 			},
 
-			// renderJob: the run of setup or give_back in its card: how it goes, a
+			// renderJob: the run of setup, set_mode or give_back in its card: how it goes, a
 			// failure with its reason, and what it printed.
 			renderJob: function (h, action) {
 				var job = this.job;

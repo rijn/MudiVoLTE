@@ -242,3 +242,41 @@ func TestWAVRoundTrip(t *testing.T) {
 		t.Fatal("resample lengths")
 	}
 }
+
+// AMR: payload sizes of RFC 4867 for one frame (bandwidth-efficient and
+// octet-aligned), a round trip of every type, and no type 14.
+func TestAMRPayload(t *testing.T) {
+	be := []int{14, 15, 16, 18, 20, 22, 27, 32, 7}
+	oa := []int{14, 15, 17, 19, 21, 22, 28, 33, 7}
+	for ft := range uint8(9) {
+		f := Frame{FT: ft, Good: true, Bits: make([]byte, amrNB.frameBytes(ft))}
+		for i := range f.Bits {
+			f.Bits[i] = byte(rand.IntN(256))
+		}
+		if r := amrnbBits[ft] % 8; r != 0 {
+			f.Bits[len(f.Bits)-1] &= byte(0xff << (8 - r))
+		}
+		for _, x := range []struct {
+			aligned bool
+			size    int
+		}{{false, be[ft]}, {true, oa[ft]}} {
+			p, err := amrNB.pack([]Frame{f}, CMRNoPref, x.aligned)
+			if err != nil || len(p) != x.size {
+				t.Fatalf("type %d aligned %v: %d bytes, %v, want %d", ft, x.aligned, len(p), err, x.size)
+			}
+			got, cmr, err := amrNB.unpack(p, x.aligned)
+			if err != nil || cmr != CMRNoPref || len(got) != 1 || got[0].FT != ft || !bytes.Equal(got[0].Bits, f.Bits) {
+				t.Fatalf("type %d aligned %v: %+v %d %v", ft, x.aligned, got, cmr, err)
+			}
+		}
+		st, err := amrNB.fromStorage(amrNB.storage(f))
+		if err != nil || st.FT != ft || !bytes.Equal(st.Bits, f.Bits) {
+			t.Fatalf("storage of type %d: %+v %v", ft, st, err)
+		}
+	}
+	for _, ft := range []uint8{9, 14} {
+		if _, err := amrNB.pack([]Frame{{FT: ft, Bits: make([]byte, 8)}}, 15, true); err == nil {
+			t.Errorf("type %d accepted", ft)
+		}
+	}
+}

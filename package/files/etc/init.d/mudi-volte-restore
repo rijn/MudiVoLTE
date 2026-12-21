@@ -1,0 +1,40 @@
+#!/bin/sh /etc/rc.common
+# shellcheck disable=SC3043,SC2034  # BusyBox ash has local; rc.common reads the variables
+# mudi-volte-restore: a GL firmware update removes every package the user
+# installed. With Keep Settings this service, its link in rc.d and
+# /etc/mudi-volte survive it (/lib/upgrade/keep.d/mudi-volte), and at the
+# first start of the new firmware it installs the package again from the copy
+# that postinst keeps there. With the package installed it does nothing.
+
+START=98
+
+COPY=/etc/mudi-volte/package.ipk
+CONTROL=/usr/lib/opkg/info/mudi-volte.control
+RETRY=15
+
+note() { logger -t mudi-volte "$*"; }
+
+restore() {
+	local i=0
+	# opkg is busy when GL reinstalls packages of its own at the same time.
+	while [ "$i" -lt 20 ]; do
+		[ ! -f "$CONTROL" ] || return 0
+		if opkg install --force-downgrade "$COPY" >/tmp/mudi-volte-restore.log 2>&1 && [ -f "$CONTROL" ]; then
+			rm -f /etc/config/mudi-volte-opkg
+			note "the package is installed again after the firmware update"
+			return 0
+		fi
+		i=$((i + 1))
+		sleep "$RETRY"
+	done
+	note "the package could not be installed again after the firmware update: run its installer (see /tmp/mudi-volte-restore.log)"
+	return 1
+}
+
+start() {
+	[ ! -f "$CONTROL" ] || return 0
+	[ -s "$COPY" ] || return 0
+	note "a firmware update removed the package: installing it again"
+	# In the background: the start of the router does not wait for it.
+	restore </dev/null >/dev/null 2>&1 &
+}

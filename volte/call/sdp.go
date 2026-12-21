@@ -159,10 +159,11 @@ type Negotiated struct {
 }
 
 // DefaultCodecs is our preference: wideband first, G.711 as a fallback.
-var DefaultCodecs = []string{"AMR-WB", "PCMA", "PCMU"}
+var DefaultCodecs = []string{"AMR-WB", "AMR", "PCMA", "PCMU"}
 
 // Negotiate picks the codec for an answer: the first offered format we
-// support, keeping the offerer's order (RFC 3264 §6.1).
+// support, keeping the offerer's order (RFC 3264 §6.1), except that AMR gives
+// way to AMR-WB when both are there.
 func Negotiate(offer Audio, supported []string) (Negotiated, error) {
 	if offer.Addr.Port() == 0 {
 		return Negotiated{}, errors.New("audio stream rejected by offerer (port 0)")
@@ -174,7 +175,8 @@ func Negotiate(offer Audio, supported []string) (Negotiated, error) {
 	found := false
 	for _, f := range offer.Formats {
 		for _, s := range supported {
-			if strings.EqualFold(f.Name, s) && !found {
+			better := strings.EqualFold(n.Codec.Name, "AMR") && strings.EqualFold(f.Name, "AMR-WB")
+			if strings.EqualFold(f.Name, s) && (!found || better) {
 				n.Codec, found = f, true
 			}
 		}
@@ -252,6 +254,8 @@ func bandwidthAS(fs []Format) int {
 	switch strings.ToUpper(fs[0].Name) {
 	case "AMR-WB":
 		return 38
+	case "AMR":
+		return 30
 	case "PCMA", "PCMU":
 		return 80
 	}
@@ -278,6 +282,7 @@ func (n Negotiated) Answer(local netip.AddrPort, id, version uint64, offerDirect
 func OfferFormats(codecs []string) []Format {
 	all := []Format{
 		{PT: 104, Name: "AMR-WB", ClockRate: 16000, Fmtp: "mode-change-capability=2;max-red=0"},
+		{PT: 102, Name: "AMR", ClockRate: 8000, Fmtp: "mode-change-capability=2;max-red=0"},
 		{PT: 8, Name: "PCMA", ClockRate: 8000},
 		{PT: 0, Name: "PCMU", ClockRate: 8000},
 		{PT: 105, Name: "telephone-event", ClockRate: 16000, Fmtp: "0-15"},

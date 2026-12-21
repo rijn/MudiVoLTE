@@ -288,6 +288,11 @@ before you paste it.
   to an issue. A family the connection does not have is no failure of the
   network: the status then says to set `ims_family` back to `auto`, and the
   service does not restart the modem's radio for it.
+- **A call out ends at once.** When the operator refuses it, `mudi-volte logs`
+  has a line "call refused by the network" with the reason the operator gives,
+  for example `Q.850;cause=21;text="Call rejected"`. Try another number: when
+  only some are refused, look at the balance of a prepaid SIM and at whether
+  calls abroad are allowed on it.
 - **Callers hear voicemail.** No phone is connected, or the router has no 4G at
   the moment: calls cannot reach it over 3G. The service brings the modem back
   to 4G by itself when it can.
@@ -320,7 +325,7 @@ mudi-volte && mudi-volte restart`); empty means automatic:
 | `pcscf` (list) | P-CSCF addresses, in the order to try them |
 | `pcscf_port` | The P-CSCF's unprotected port (5060) |
 | `ipsec_offers` (list) | IPsec algorithms offered to the network, `integrity/encryption`: `hmac-md5-96` or `hmac-sha-1-96`, then `null`, `aes-cbc` or `des-ede3-cbc` (`hmac-md5-96/null`, the pair tested on a live network) |
-| `net_codecs` (list) | Codecs offered to the network, in order: `AMR-WB`, `PCMA`, `PCMU` |
+| `net_codecs` (list) | Codecs offered to the network, in order: `AMR-WB`, `AMR`, `PCMA`, `PCMU` |
 | `domain` | The IMS domain (derived from the IMSI) |
 | `smsc` | The SMS centre (from the SIM) |
 | `imei` | The IMEI the service gives the network (the modem's) |
@@ -366,23 +371,25 @@ phones and the data.
 
 ## GL firmware updates
 
-A firmware update removes this package, like every package you installed
-yourself, while the modem stays in External VoLTE mode: no calls reach the SIM
-until the package is back. Update with Keep Settings on (GL admin panel >
-System > Upgrade; on by default for the online upgrade), then run the installer
-again:
+A firmware update removes every package you installed yourself, this one too,
+while the modem stays in External VoLTE mode: no calls reach the SIM until the
+package is back. Update with Keep Settings on (GL admin panel > System >
+Upgrade; on by default for the online upgrade): the package then installs
+itself again when the new firmware first starts, from a copy it keeps on the
+router, and needs no internet for it. Check `mudi-volte status` a few minutes
+after the update. Should the package be missing, or when the update was made
+with version 0.3.0 or older installed, run the installer again:
 
 ```sh
 wget -qO- https://github.com/xarvel/MudiVoLTE/releases/latest/download/install.sh | sh
 ```
 
 Keep Settings keeps `/etc/config/mudi-volte` and `/etc/mudi-volte`, so the
-service starts by itself with the same phones, certificate and pushes, the
-phones need no new QR codes, and `mudi-volte uninstall` still knows the
-modem's settings from before the setup. After the update the GL admin panel offers to reinstall the packages
-you had; that cannot bring this one back, because it is not in GL's
-repository. Tested with the update from 4.10.0 to 4.10.2: after an update,
-check `mudi-volte status`.
+service comes back with the same phones, certificate and pushes, the phones
+need no new QR codes, and `mudi-volte uninstall` still knows the modem's
+settings from before the setup. The GL admin panel may offer to reinstall the
+packages you had; that cannot bring this one back, because it is not in GL's
+repository.
 
 Without Keep Settings the phones and the saved modem settings are gone.
 Installing the package again sets up a new line with new QR codes;
@@ -461,8 +468,10 @@ mudi-volte push                # the account and the phones that can be woken
 - The router learns a phone's push token when its Linphone signs in, so a phone
   can be woken once it has signed in at least once with this version. The token
   survives restarts (`/etc/mudi-volte/push.json`).
-- Only the phone's push token and a random call ID leave the router, not the
-  caller's number. The account signs the requests; the router keeps its password
+- An SMS wakes a sleeping phone too, with one push per SMS. A phone that is out
+  of reach then gets the SMS when it next signs in, for up to 7 days.
+- Only the phone's push token and a random call or message ID leave the router,
+  not the caller's number or the text. The account signs the requests; the router keeps its password
   in `/etc/config/mudi-volte`, like the phones' passwords.
 - If iOS has unloaded Linphone, the first push only starts it (Linphone shows a
   call from "unknown" for a moment); the router pushes once more after 3
@@ -507,12 +516,13 @@ processor and the phones. The phones, encryption, pushes and SMS stay as they
 are.
 
 ```sh
-uci set mudi-volte.main.voice=builtin && uci commit mudi-volte
-mudi-volte setup        # gives the modem its own VoLTE; the router restarts
+mudi-volte mode builtin    # gives the modem its own VoLTE; the router restarts
+mudi-volte mode external   # back to External VoLTE Stack; one more restart
 ```
 
-`uci delete mudi-volte.main.voice && uci commit mudi-volte && mudi-volte setup`
-goes back to External VoLTE Stack (one more restart).
+The same switch is on the web pages (Mode of the line) and, with MudiScreen,
+on the router's touchscreen (the page of the phone line). When the modem does
+not take the settings, the line stays in the mode it was in.
 
 This mode needs a kernel module, `mudi_voicemem`, built for the exact kernel
 of the GL firmware ([Build from source](#build-from-source)); the service loads
@@ -562,12 +572,13 @@ What differs from External VoLTE Stack:
 - No voice over 5G standalone (VoNR) is tested. The line needs LTE; 5G NSA is
   fine, since calls go over its LTE anchor. On a 5G SA cell the service now
   describes the cell to the network as an NR cell instead of stopping, but we
-  have no such network to test it on. Should the line not come up there, turn
-  SA off in the modem with `AT+QNWPREFCFG="nr5g_disable_mode",1` (the AT
-  Command tool in the GL admin panel, SIM 1).
+  have no such network to test it on. Should the line not come up there, run
+  `mudi-volte setup --lte-only`: it turns 5G standalone (and 3G) off in the
+  modem. With `voice=builtin` setup ignores that option; turn SA off with
+  `AT+QNWPREFCFG="nr5g_disable_mode",1` there (the AT Command tool in the GL
+  admin panel, SIM 1).
 - On iPhone, incoming calls in the background need the push account (see
-  [Phones in the background](#phones-in-the-background)). SMS to an iPhone still
-  arrive only while Linphone is open. An iPhone set up on UDP cannot be woken
+  [Phones in the background](#phones-in-the-background)), and so do SMS. An iPhone set up on UDP cannot be woken
   while its last registration lasts (up to an hour): the router cannot tell it
   from a live one; set it up by QR code.
 - Phones on UDP (set up by hand, or before encryption came) call without
@@ -578,7 +589,8 @@ What differs from External VoLTE Stack:
 - The page in the GL admin panel relies on how firmware 4.x loads its own
   pages; a firmware update may change that. The LuCI page and the command line
   do not depend on it.
-- A GL firmware update removes the package: install it again afterwards (see
+- A GL firmware update removes the package. With Keep Settings it installs
+  itself again; without, install it by hand (see
   [GL firmware updates](#gl-firmware-updates)). Until then the modem stays in
   External VoLTE mode and calls are not answered.
 - Emergency calls are not guaranteed to work. No video, no conference calls.
@@ -589,7 +601,7 @@ The RG650V has a mode that Quectel calls "External VoLTE Stack": the modem
 switches off its own IMS client and hands the SIM and the operator's IMS
 connection to the host. `mudi-imsd`, the daemon in this package, is that client.
 It authenticates with the SIM (IMS AKA), registers with the operator over IPsec,
-answers and places calls (SIP, AMR-WB and G.711) and bridges them to the
+answers and places calls (SIP, AMR-WB, AMR and G.711) and bridges them to the
 phones on the router's Wi-Fi (SIP, G.722 and G.711).
 
 ```
@@ -659,7 +671,7 @@ package/build.sh          # dist/: the .ipk, install.sh and SHA256SUMS
 ```
 
 `build-static.sh` builds `mudi-imsd` as a fully static binary with musl and
-the AMR-WB codec inside, and `mudi-dsi-helper` linked against musl the dynamic
+the AMR codecs inside, and `mudi-dsi-helper` linked against musl the dynamic
 way: it has to load a library of the firmware. To install your own build, copy
 `dist/install.sh` and the `.ipk` to the router as in "No internet on the
 router" above.

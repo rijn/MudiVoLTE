@@ -52,13 +52,17 @@ type netStack struct {
 	onEvent func(c *netCall, s CallState)
 }
 
-// availableCodecs returns what we can do on the network: AMR-WB only when the
-// codec is linked in (cgo build with media/amrwb), otherwise G.711.
+// availableCodecs returns what we can do on the network: AMR-WB and AMR when
+// the codecs are linked in (cgo build), and G.711.
 func availableCodecs() []string {
+	var out []string
 	if media.NewAMRWBCoder != nil {
-		return []string{"AMR-WB", "PCMA", "PCMU"}
+		out = append(out, "AMR-WB")
 	}
-	return []string{"PCMA", "PCMU"}
+	if media.NewAMRCoder != nil {
+		out = append(out, "AMR")
+	}
+	return append(out, "PCMA", "PCMU")
 }
 
 func newNetStack(iface string, rc reg.Config, auth volsim.Authenticator, cc call.Config, sc sms.Config, log *slog.Logger) (*netStack, error) {

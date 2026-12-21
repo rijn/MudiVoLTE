@@ -6,7 +6,7 @@
 #    needed), dpkg-deb -x into .cache/musl-root. The wrapper .cache/bin/musl-gcc
 #    and its specs are made from Debian's, with the absolute
 #    /usr/{lib,include}/aarch64-linux-musl paths rewritten into the unpacked tree.
-# 2. opencore-amr 0.1.6 (AMR-WB decoder) and vo-amrwbenc 0.1.3 (AMR-WB
+# 2. opencore-amr 0.1.6 (AMR-WB decoder, AMR encoder and decoder) and vo-amrwbenc 0.1.3 (AMR-WB
 #    encoder): orig tarballs from the Debian pool. Their sha256 is pinned below
 #    and must also match the Checksums-Sha256 line of the .dsc. Built with that
 #    musl-gcc, -O2, --enable-static --disable-shared, installed into
@@ -202,10 +202,10 @@ build_lib() {
 	echo "$key" >"$sysroot/.stamp-$name"
 }
 
-# opencore-amr: only the AMR-WB decoder is needed; its .cpp files are compiled
+# opencore-amr: the AMR-WB decoder and both ways of AMR; its .cpp files are compiled
 # as C (--enable-compile-c is the default), so CXX is musl-gcc as well.
 build_lib opencore-amr "$OPENCORE_TAR" "$OPENCORE_TAR_SHA256" opencore-amr-0.1.6 \
-	libopencore-amrwb.a --disable-amrnb-encoder --disable-amrnb-decoder
+	libopencore-amrwb.a
 build_lib vo-amrwbenc "$VOENC_TAR" "$VOENC_TAR_SHA256" vo-amrwbenc-0.1.3 libvo-amrwbenc.a
 
 # Check: the E_IF_*/D_IF_* interface is there, and a frame encodes and decodes
@@ -215,6 +215,10 @@ for s in E_IF_init E_IF_encode E_IF_exit; do
 done
 for s in D_IF_init D_IF_decode D_IF_exit; do
 	nm -g "$sysroot/lib/libopencore-amrwb.a" | grep -q " T $s\$" || die "libopencore-amrwb.a: no $s"
+done
+for s in Encoder_Interface_init Encoder_Interface_Encode Encoder_Interface_exit \
+	Decoder_Interface_init Decoder_Interface_Decode Decoder_Interface_exit; do
+	nm -g "$sysroot/lib/libopencore-amrnb.a" | grep -q " T $s\$" || die "libopencore-amrnb.a: no $s"
 done
 cat >"$t/amrwb.c" <<'EOF'
 #include <stdio.h>
@@ -244,4 +248,4 @@ EOF
 say "done"
 echo "CC=$cc"
 echo "sysroot=$sysroot"
-ls -l "$sysroot/lib/libopencore-amrwb.a" "$sysroot/lib/libvo-amrwbenc.a"
+ls -l "$sysroot/lib/libopencore-amrwb.a" "$sysroot/lib/libopencore-amrnb.a" "$sysroot/lib/libvo-amrwbenc.a"

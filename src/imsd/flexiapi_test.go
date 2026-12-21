@@ -203,6 +203,17 @@ func TestFlexiAPIPush(t *testing.T) {
 			t.Errorf("android %s = %q, want %q", k, last[k], v)
 		}
 	}
+	// A message: the iPhone's remote token.
+	if err := f.push(context.Background(), iphonePush, "message", "sms-1@192.168.8.1"); err != nil {
+		t.Fatal(err)
+	}
+	last = api.bodies[len(api.bodies)-1]
+	want = map[string]string{"pn_provider": "apns", "pn_param": "ABCD1234.org.linphone.phone.remote", "pn_prid": "f5e4d3c2b1a0", "type": "message", "call_id": "sms-1@192.168.8.1"}
+	for k, v := range want {
+		if last[k] != v {
+			t.Errorf("message %s = %q, want %q", k, last[k], v)
+		}
+	}
 	if err := f.push(context.Background(), pushParams{Provider: "apns", Param: "T.org.linphone.phone.remote", PRID: "r:remote"}, "call", "mv-1"); err == nil {
 		t.Fatal("a call push went to an iPhone without a VoIP token")
 	}

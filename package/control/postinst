@@ -35,6 +35,39 @@ rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
 # script has no reload (procd then keeps the running instance as it is), so
 # the master gets the signal itself.
 nginx -s reload >/dev/null 2>&1 || { [ -x /etc/init.d/nginx ] && /etc/init.d/nginx restart >/dev/null 2>&1; }
+# A copy of this package for the first start after a GL firmware update
+# (/etc/init.d/mudi-volte-restore): the .ipk on the command line of the opkg
+# that runs this script, whoever started it (install.sh, LuCI, a user). A copy
+# of another version would bring that version back, so it goes.
+COPY=/etc/mudi-volte/package.ipk
+# ipk_version FILE: its version, when it is this package.
+ipk_version() {
+	tar -xzOf "$1" ./control.tar.gz 2>/dev/null | tar -xzO ./control 2>/dev/null |
+		sed -n '1s/^Package: mudi-volte$/&/p;s/^Version: //p' | sed -n '1{/^Package: /!q};2p'
+}
+keep_copy() {
+	local pid=$PPID n=0 arg want
+	want=$(sed -n 's/^Version: //p' /usr/lib/opkg/info/mudi-volte.control 2>/dev/null)
+	[ -n "$want" ] || return 0
+	while [ "$n" -lt 3 ] && [ -r "/proc/$pid/cmdline" ]; do
+		tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep '\.ipk$' >/var/run/mudi-volte-ipk
+		while IFS= read -r arg; do
+			case "$arg" in /*) ;; *) arg=$(readlink "/proc/$pid/cwd")/$arg ;; esac
+			[ "$(ipk_version "$arg")" = "$want" ] || continue
+			rm -f /var/run/mudi-volte-ipk
+			[ "$arg" = "$COPY" ] && return 0
+			mkdir -p "${COPY%/*}" && chmod 700 "${COPY%/*}"
+			cp "$arg" "$COPY.new" && mv -f "$COPY.new" "$COPY" || rm -f "$COPY.new"
+			return 0
+		done </var/run/mudi-volte-ipk
+		rm -f /var/run/mudi-volte-ipk
+		pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
+		n=$((n + 1))
+	done
+	[ ! -f "$COPY" ] || [ "$(ipk_version "$COPY")" = "$want" ] || rm -f "$COPY"
+}
+keep_copy
+/etc/init.d/mudi-volte-restore enable
 if [ "$(uci -q get mudi-volte.main.enabled)" = 1 ]; then
 	/etc/init.d/mudi-volte enable
 	# A running daemon is the old binary when opkg skipped the old prerm.

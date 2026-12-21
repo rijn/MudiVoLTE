@@ -151,10 +151,13 @@ func (c *Call) runInvite(conn *sipnet.Conn) {
 		_ = conn.SendRequest(c.ackNon2xx(res))
 		cause := fmt.Sprintf("%d %s", res.StatusCode, res.Reason)
 		c.mu.Lock()
-		if c.cancelled {
-			cause = "cancelled"
-		}
+		cancelled := c.cancelled
 		c.mu.Unlock()
+		if cancelled {
+			cause = "cancelled"
+		} else if why := refusal(res); why != "" {
+			c.m.cfg.Log.Info("call refused by the network", "call", c.callID, "status", cause, "why", why)
+		}
 		c.setState(StateEnded, cause)
 		return
 	}
@@ -173,6 +176,21 @@ func (c *Call) runInvite(conn *sipnet.Conn) {
 	}
 	c.setState(StateActive, "")
 	c.sessionFromAnswer(res)
+}
+
+// refusal is what a final error response says beyond its status line: the
+// Reason (RFC 3326) and Warning headers, where operators put the release
+// cause of their network. A bare 403 may be a barred destination as well as
+// an empty prepaid balance.
+func refusal(res *sip.Response) string {
+	var why []string
+	for _, name := range []string{"Reason", "Warning"} {
+		for _, h := range res.GetHeaders(name) {
+			why = append(why, name+": "+h.Value())
+		}
+	}
+	s := strings.Join(why, "; ")
+	return s[:min(len(s), 300)]
 }
 
 // updateDialog records the remote tag, target and route set from a response

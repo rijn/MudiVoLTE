@@ -168,8 +168,8 @@ with `MUDI_VOLTE_UNINSTALL=1`: it has restored the modem already and removes the
 itself.
 
 `mudi-volte setup` works the same way in the other direction. It reads each value before it
-writes it (`ims`, `voice_disable`, `ue_usage_setting`, `voice_domain`, and `mode_pref` with
-`--lte-only`) and goes on only when the modem has taken all of them: without `voice_domain` 1
+writes it (`ims`, `voice_disable`, `ue_usage_setting`, `voice_domain`, and `mode_pref` and
+`nr5g_disable_mode` with `--lte-only`) and goes on only when the modem has taken all of them: without `voice_domain` 1
 the network may move a call to 3G, where a modem in External VoLTE mode has no voice. When the
 modem refuses a value or does not answer, setup writes the values it read back, newest first,
 and fails. It turns the router's sleep mode off (3.3), enables the service and restarts the
@@ -1162,6 +1162,9 @@ One bad message costs at most its connection, never the daemon (`volte/sipnet`):
   to `rmnet_dataN` explicitly. Without this, packets leave via the default route
   (internet PDN `rmnet_data0`) — the network does not hear us; incoming RTP from the SBC is dropped by fw4
   as a "new" flow.
+- **Early media needs a packet of ours first.** fw4 takes RTP from the network only as part of a flow
+  we have opened, so before the answer the daemon sends a frame of silence at once and then every
+  second (`gatedLeg`); the phone's voice waits for the answer.
 - Code: `netstack.go`, `SO_BINDTODEVICE` in Go via `syscall.SetsockoptString`.
 
 #### AMR-WB (RFC 4867)
@@ -1174,6 +1177,14 @@ One bad message costs at most its connection, never the daemon (`volte/sipnet`):
 - Codec: a cgo wrapper around `opencore-amrwb` (decoding) and `vo-amrwbenc` (encoding),
   statically linked. Static build: `volte/media/amrwb`, tag `amrwb_static`.
   Without AMR-WB — G.711 only (an offer with G.711 only is rejected by some of the operator's gateways).
+
+#### AMR (RFC 4867, narrowband)
+
+- Offered after AMR-WB (PT 102), and taken in an answer when the offer has no AMR-WB. Payload as
+  for AMR-WB, with the frame sizes of TS 26.101.
+- Encoding mode: the highest of the peer's `mode-set`, else 7 (12.2 kbit/s); a codec mode request
+  (CMR) of the far end within the set is followed.
+- Codec: `opencore-amrnb`, `volte/media/amrnb`. Heard on a live incoming call (`mode-set=0,2,4,7`, bandwidth-efficient).
 
 #### G.722 (ITU-T G.722)
 

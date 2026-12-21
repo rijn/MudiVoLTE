@@ -18,7 +18,7 @@ copyright holder.
 | sec-agree and IPsec ESP in transport mode | ESP and TCP/IP in userspace: both are the kernel's |
 | REGISTER, re-REGISTER, de-REGISTER, reg-event | Operator entitlement (TS.43) |
 | Incoming and outgoing calls, PRACK, UPDATE | QMI/MBIM PDN adapters (the daemon brings the PDN up itself) |
-| RTP and AMR-WB (RFC 4867), DTMF | AMR-NB, EVS, USSD |
+| RTP, AMR-WB and AMR (RFC 4867), DTMF | EVS, USSD |
 | SMS over IP (TS 24.341) | Profiles of other operators out of the box |
 
 ## Architecture
@@ -29,7 +29,7 @@ volte/
   ipsec/   the set of 4 SAs and policies per TS 33.203 §7.1, installed in the kernel (XFRM)
   reg/     registration: initial -> 401 -> AKA -> SA -> protected REGISTER -> 200, timers, reg-event
   call/    INVITE UAS/UAC, 100rel/PRACK, UPDATE, BYE/CANCEL, SDP offer/answer
-  media/   RTP/RTCP, AMR-WB payload RFC 4867 (octet-aligned and bandwidth-efficient), telephone-event
+  media/   RTP/RTCP, AMR-WB and AMR payload RFC 4867 (octet-aligned and bandwidth-efficient), telephone-event
   sms/     MESSAGE application/vnd.3gpp.sms: RP/TP (TS 24.011, 23.040)
   sim/     the SIM interface (AUTHENTICATE); the AT+CSIM implementation lives in imsd
   srtp/    SRTP for the phones' media (RFC 3711, AES-CM + HMAC-SHA1) and SDES keys (RFC 4568)
@@ -47,11 +47,11 @@ Key decisions:
 - **SIP parsing and transactions: `github.com/emiago/sipgo` (BSD-2-Clause).**
   imsd already uses it on the LAN side.
 - **SIM: `github.com/damonto/wwan-go` (MIT).**
-- **AMR-WB codec:** opencore-amr and vo-amrwbenc (Apache-2.0) through cgo
-  (`media/amrwb`, enabled by importing it). Without it, G.711 works in pure Go;
+- **AMR codecs:** opencore-amr and vo-amrwbenc (Apache-2.0) through cgo
+  (`media/amrwb` and `media/amrnb`, enabled by importing them). Without it, G.711 works in pure Go;
   the tested network offers it too. By default the codec links against the system `.so.0`
   libraries (`link_shared.go`); with the tag `amrwb_static` it links statically
-  (`link_static.go`: `-lopencore-amrwb -lvo-amrwbenc -lm`, the directory with
+  (`link_static.go`: `-lopencore-amrwb -lopencore-amrnb -lvo-amrwbenc -lm`, the directory with
   the `.a` files goes in `CGO_LDFLAGS`). The static musl build for the Mudi is
   `scripts/build-static.sh` of the MudiVoLTE repository.
 

@@ -168,6 +168,7 @@ end
     @method-desc: The state of the line, missed calls, phones and settings.
 
     @out bool    enabled     The setup has been done.
+    @out string  mode        external (the router is the VoLTE client) | builtin (the modem's own VoLTE).
     @out bool    alive       The service is running.
     @out object  state       The daemon's state file (phase, registered, number, phones online...).
     @out array   missed      Missed calls, newest first: time, from, reason.
@@ -181,6 +182,7 @@ function M.get_status()
     local res = {
         version = version:match("mudi%-volte (%S+)") or "",
         enabled = c:get("mudi-volte", "main", "enabled") == "1",
+        mode = c:get("mudi-volte", "main", "voice") == "builtin" and "builtin" or "external",
         alive = false,
         lan_ip = lan_ip(c),
         settings = settings(c),
@@ -414,13 +416,27 @@ end
 --[[
     @method-type: call
     @method-name: get_setup_log
-    @method-desc: The output of the background run of setup or give_back, and how it goes.
+    @method-desc: The output of the background run of setup, set_mode or give_back, and how it goes.
 
     @out string  log    What the run printed, its errors included.
     @out string  state  "running" (or "running PID"), "restarting" (the router restarts now), "exit CODE" when it ended (0: success), "" before the first run.
 --]]
 function M.get_setup_log()
     return { log = readfile(SETUP_LOG) or "", state = trim(readfile(SETUP_STATE)) }
+end
+
+--[[
+    @method-type: call
+    @method-name: set_mode
+    @method-desc: Switch who carries the calls and restart the router, in the background; progress and result in get_setup_log. A router that cannot run the mode is an error at once; a modem that refuses keeps the line as it was.
+    @in string  mode  external | builtin
+--]]
+function M.set_mode(params)
+    local mode = params and params.mode
+    if mode ~= "external" and mode ~= "builtin" then
+        return { ok = false, error = "Mode: external or builtin" }
+    end
+    return result(run(CLI, "mode", mode, "--detach"))
 end
 
 --[[

@@ -100,7 +100,7 @@ async function confirmed(vm, action) {
 }
 
 const status = {
-	version: '0.1.0', enabled: true, alive: true, lan_ip: '192.168.8.1',
+	version: '0.1.0', enabled: true, mode: 'external', alive: true, lan_ip: '192.168.8.1',
 	settings: { incoming: 'all', allow: [], dial: '*', country: '44', ring_sec: 45, sms: true, encryption: true },
 	phones: [{ user: 'pixel', ext: '201' }, { user: 'iphone', ext: '202' }],
 	push: { login: 'myname', password_set: true, phones: ['iphone', 'pixel'] },
@@ -296,6 +296,33 @@ async function main() {
 	assert.ok(html.includes('The router restarts with the modem\'s own VoLTE'), 'the restart announced');
 	vm.job = null;
 	answers.get_status = status;
+
+	// The mode of the line: the other one is offered; a router that cannot run
+	// it says so at once, and a switch keeps its card until the restart.
+	await vm.refresh();
+	html = await renderer.renderToString(vm);
+	assert.ok(html.includes('<b>Now: </b>External:') && html.includes('Switch to built-in and restart'), 'external mode shown');
+	answers.set_mode = { ok: false, error: 'mudi-volte: the built-in mode cannot run on this router' };
+	await confirmed(vm, 'switchMode');
+	assert.deepStrictEqual(calls.filter((c) => c[0] === 'set_mode').pop()[1], { mode: 'builtin' });
+	assert.deepStrictEqual(messages.pop(), ['error', 'mudi-volte: the built-in mode cannot run on this router']);
+	assert.ok(!(await jobPoll()), 'nothing to poll after a refusal');
+	answers.set_mode = { ok: true };
+	answers.get_status = Object.assign({}, status, { mode: 'builtin' });
+	await vm.refresh();
+	html = await renderer.renderToString(vm);
+	assert.ok(html.includes('<b>Now: </b>Built-in') && html.includes('Switch to external and restart') &&
+		!html.includes('Restore and restart'), 'built-in mode shown, nothing to give back');
+	answers.get_setup_log = { log: '', state: 'running' };
+	await confirmed(vm, 'switchMode');
+	assert.deepStrictEqual(calls.filter((c) => c[0] === 'set_mode').pop()[1], { mode: 'external' });
+	html = await renderer.renderToString(vm);
+	assert.ok(html.includes('Switching the modem.') && html.includes('disabled="disabled">Switch to external'), 'switch running');
+	answers.get_setup_log = { log: '', state: 'restarting' };
+	assert.ok(await jobPoll());
+	html = await renderer.renderToString(vm);
+	assert.ok(html.includes('The router restarts in the other mode now'), 'the restart announced');
+	vm.job = null;
 
 	// Pushes off, no phones yet (cjson sends an empty list as {}).
 	answers.get_status = Object.assign({}, status, { push: { login: '', password_set: false, phones: {} } });

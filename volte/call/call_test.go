@@ -476,3 +476,20 @@ func TestNumber(t *testing.T) {
 		}
 	}
 }
+
+// The log says why the network refused a call, when it told.
+func TestRefusalReason(t *testing.T) {
+	res := sip.NewResponse(403, "Forbidden")
+	if got := refusal(res); got != "" {
+		t.Fatalf("no headers: %q", got)
+	}
+	res.AppendHeader(sip.NewHeader("Reason", `Q.850;cause=21;text="call rejected"`))
+	res.AppendHeader(sip.NewHeader("Warning", `399 as1.example "credit"`))
+	if got, want := refusal(res), `Reason: Q.850;cause=21;text="call rejected"; Warning: 399 as1.example "credit"`; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	res.AppendHeader(sip.NewHeader("Reason", strings.Repeat("x", 500)))
+	if got := refusal(res); len(got) != 300 {
+		t.Fatalf("%d bytes", len(got))
+	}
+}

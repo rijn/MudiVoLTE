@@ -42,7 +42,7 @@ const (
 	defaultFlexiAPIDomain = "sip.linphone.org"
 )
 
-// pusher sends a push of a kind ("call") to a device.
+// pusher sends a push of a kind ("call" or "message") to a device.
 type pusher interface {
 	push(ctx context.Context, p pushParams, kind, callID string) error
 }
@@ -84,6 +84,19 @@ func (p pushParams) callPush() (param, prid string, ok bool) {
 	return "", "", false
 }
 
+// messagePush returns pn_param and pn_prid of a message push for FlexiAPI: on
+// an iPhone the ordinary (remote) token, which starts Linphone's notification
+// extension; on Android the same token as for a call.
+func (p pushParams) messagePush() (param, prid string, ok bool) {
+	switch p.Provider {
+	case "apns", "apns.dev":
+		return p.apnsToken("remote")
+	case "fcm":
+		return p.fcmCall()
+	}
+	return "", "", false
+}
+
 // unescapePN undoes the URI escaping of a push parameter.
 func unescapePN(s string) string {
 	if v, err := url.PathUnescape(s); err == nil {
@@ -108,7 +121,10 @@ func (p pushParams) fcmCall() (param, prid string, ok bool) {
 // sends pn-param TEAM.org.linphone.phone.voip&remote and pn-prid
 // VOIPTOKEN:voip&REMOTETOKEN:remote; FlexiAPI takes one topic and one token.
 // A single token without a service name serves the services of pn-param.
-func (p pushParams) apnsCall() (param, prid string, ok bool) {
+func (p pushParams) apnsCall() (param, prid string, ok bool) { return p.apnsToken("voip") }
+
+// apnsToken returns the topic and the token of one service of pn-param.
+func (p pushParams) apnsToken(service string) (param, prid string, ok bool) {
 	if p.Provider != "apns" && p.Provider != "apns.dev" {
 		return "", "", false
 	}
@@ -117,17 +133,17 @@ func (p pushParams) apnsCall() (param, prid string, ok bool) {
 	if !found || prefix == "" {
 		return "", "", false
 	}
-	voipService := false
+	listed := false
 	for _, s := range strings.Split(services, "&") {
-		voipService = voipService || s == "voip"
+		listed = listed || s == service
 	}
 	for _, part := range strings.Split(unq(p.PRID), "&") {
 		tok, svc, named := strings.Cut(part, ":")
 		if tok == "" {
 			continue
 		}
-		if svc == "voip" || (!named && voipService) {
-			return prefix + ".voip", tok, true
+		if svc == service || (!named && listed) {
+			return prefix + "." + service, tok, true
 		}
 	}
 	return "", "", false
@@ -150,12 +166,18 @@ func newPushCallID() string {
 }
 
 func (f *flexiAPI) push(ctx context.Context, p pushParams, kind, callID string) error {
-	if kind != "call" {
+	var param, prid string
+	var ok bool
+	switch kind {
+	case "call":
+		param, prid, ok = p.callPush()
+	case "message":
+		param, prid, ok = p.messagePush()
+	default:
 		return fmt.Errorf("push of kind %q is not supported", kind)
 	}
-	param, prid, ok := p.callPush()
 	if !ok {
-		return errors.New("the device sent no push token for calls")
+		return fmt.Errorf("the device sent no push token for a %s", kind)
 	}
 	body, err := json.Marshal(map[string]string{"pn_provider": p.Provider, "pn_param": param, "pn_prid": prid,
 		"type": kind, "call_id": callID})

@@ -404,6 +404,36 @@ return view.extend({
 		});
 	},
 
+	switchMode: function(mode) {
+		var self = this, msg = mode === 'builtin'
+			? _('Switch to the built-in mode and restart the router? Calls, Wi-Fi and the internet are down for 2-3 minutes.')
+			: _('Switch to the external mode and restart the router? Calls, Wi-Fi and the internet are down for 2-3 minutes.');
+		if (!confirm(msg))
+			return Promise.resolve();
+		return run(CLI, [ 'mode', mode, '--detach' ]).then(function() {
+			self.watchJob(_('Switching the mode'), {
+				running: _('Switching the modem. Once it has taken its settings, the router restarts.'),
+				restarting: _('The router restarts in the other mode now: reconnect to its Wi-Fi in 2-3 minutes and open this page again.'),
+				failed: _('The mode is not switched: %s')
+			});
+		}).catch(function(e) {
+			ui.addNotification(null, E('p', {}, [ e.message ]), 'error');
+		});
+	},
+
+	renderMode: function(builtin) {
+		var line = function(on, text) {
+			return E('p', {}, on ? [ E('strong', {}, [ _('Now: ') ]), text ] : [ E('small', {}, [ text ]) ]);
+		};
+		return E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, [ _('Mode of the line') ]),
+			line(!builtin, _('External: the router is the operator\'s VoLTE client. The default: calls connect faster, and the network\'s ringing and announcements are heard.')),
+			line(builtin, _('Built-in (experimental): the modem\'s own VoLTE carries the calls, as in a phone. For operators that do not accept the router as a client. A call connects about 2.5 seconds after the answer.')),
+			E('button', { 'class': 'cbi-button', 'click': ui.createHandlerFn(this, 'switchMode', builtin ? 'external' : 'builtin') },
+				[ builtin ? _('Switch to external and restart') : _('Switch to built-in and restart') ])
+		]);
+	},
+
 	giveBack: function() {
 		var self = this;
 		if (!confirm(_('Give VoLTE back to the modem and restart the router? Calls through this router stop until you run the setup again.')))
@@ -572,6 +602,7 @@ return view.extend({
 			});
 		}, 30);
 
+		var builtin = uci.get('mudi-volte', 'main', 'voice') === 'builtin';
 		return m.render().then(function(mapNode) {
 			self.settingsNode = mapNode;
 			return E([], head.concat([
@@ -584,12 +615,14 @@ return view.extend({
 				]),
 				E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ _('Phones') ]), self.phonesNode ]),
 				mapNode,
+				self.renderMode(builtin),
 				E('div', { 'class': 'cbi-section' }, [
 					E('h3', {}, [ _('Service log') ]),
 					E('button', { 'class': 'cbi-button', 'click': ui.createHandlerFn(self, 'showLog', logPre) }, [ _('Show log') ]),
 					logPre
 				]),
-				E('div', { 'class': 'cbi-section' }, [
+				// In the built-in mode the modem has its own VoLTE already.
+				builtin ? E([]) : E('div', { 'class': 'cbi-section' }, [
 					E('h3', {}, [ _('Give VoLTE back to the modem') ]),
 					E('p', {}, [ _('Restores the modem settings saved during setup and restarts the router. Calls then go to the modem\'s own VoLTE again, and this page offers the setup.') ]),
 					E('button', { 'class': 'cbi-button cbi-button-reset', 'click': ui.createHandlerFn(self, 'giveBack') }, [ _('Restore and restart') ])

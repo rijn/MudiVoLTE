@@ -14,6 +14,23 @@ const (
 	CMRNoPref = 15
 )
 
+// amrFormat is one of the two AMR codecs of RFC 4867: the speech and SID bits
+// of each frame type, and the SID type (the last one with bits).
+type amrFormat struct {
+	name string
+	bits *[16]int
+	sid  uint8
+}
+
+var (
+	amrWB = amrFormat{"AMR-WB", &amrwbBits, FTSID}
+	amrNB = amrFormat{"AMR", &amrnbBits, 8}
+)
+
+// amrnbBits is the same for AMR (narrowband): modes 0-7, SID 8 (TS 26.101
+// Tables 2 and 3).
+var amrnbBits = [16]int{95, 103, 118, 134, 148, 159, 204, 244, 39}
+
 // amrwbBits is the number of class A+B+C bits per frame type (TS 26.201 Table 2).
 var amrwbBits = [16]int{132, 177, 253, 285, 317, 365, 397, 461, 477, 40}
 
@@ -26,9 +43,14 @@ type Frame struct {
 }
 
 // FrameBytes is the byte length of a frame's speech bits.
-func FrameBytes(ft uint8) int { return (amrwbBits[ft&15] + 7) / 8 }
+func FrameBytes(ft uint8) int { return amrWB.frameBytes(ft) }
 
-func validFT(ft uint8) bool { return ft <= FTSID || ft == FTLost || ft == FTNoData }
+func (a amrFormat) frameBytes(ft uint8) int { return (a.bits[ft&15] + 7) / 8 }
+
+// validFT: type 14 (speech lost) exists in AMR-WB only.
+func (a amrFormat) validFT(ft uint8) bool {
+	return ft <= a.sid || ft == FTNoData || (ft == FTLost && a.sid == FTSID)
+}
 
 // bitWriter / bitReader pack MSB first.
 type bitWriter struct {
@@ -61,7 +83,7 @@ type bitReader struct {
 
 func (r *bitReader) get(bits int) (uint32, error) {
 	if r.n+bits > len(r.b)*8 {
-		return 0, errors.New("AMR-WB payload truncated")
+		return 0, errors.New("AMR payload truncated")
 	}
 	var v uint32
 	for i := 0; i < bits; i++ {
@@ -86,6 +108,10 @@ func (r *bitReader) getBits(bits int) ([]byte, error) {
 // PackAMRWB builds an RFC 4867 single-channel payload (§4.4.x BE, §4.4.x OA)
 // carrying frames in order, with codec mode request cmr.
 func PackAMRWB(frames []Frame, cmr uint8, octetAligned bool) ([]byte, error) {
+	return amrWB.pack(frames, cmr, octetAligned)
+}
+
+func (a amrFormat) pack(frames []Frame, cmr uint8, octetAligned bool) ([]byte, error) {
 	if len(frames) == 0 {
 		return nil, errors.New("no frames")
 	}
@@ -95,7 +121,7 @@ func PackAMRWB(frames []Frame, cmr uint8, octetAligned bool) ([]byte, error) {
 		w.put(0, 4)
 	}
 	for i, f := range frames {
-		if !validFT(f.FT) {
+		if !a.validFT(f.FT) {
 			return nil, fmt.Errorf("invalid frame type %d", f.FT)
 		}
 		follow := uint32(0)
@@ -114,7 +140,7 @@ func PackAMRWB(frames []Frame, cmr uint8, octetAligned bool) ([]byte, error) {
 		}
 	}
 	for _, f := range frames {
-		bits := amrwbBits[f.FT]
+		bits := a.bits[f.FT]
 		if len(f.Bits)*8 < bits {
 			return nil, fmt.Errorf("frame type %d needs %d bits, got %d bytes", f.FT, bits, len(f.Bits))
 		}
@@ -128,6 +154,10 @@ func PackAMRWB(frames []Frame, cmr uint8, octetAligned bool) ([]byte, error) {
 
 // UnpackAMRWB parses an RFC 4867 single-channel payload.
 func UnpackAMRWB(p []byte, octetAligned bool) (frames []Frame, cmr uint8, err error) {
+	return amrWB.unpack(p, octetAligned)
+}
+
+func (a amrFormat) unpack(p []byte, octetAligned bool) (frames []Frame, cmr uint8, err error) {
 	r := &bitReader{b: p}
 	v, err := r.get(4)
 	if err != nil {
@@ -153,7 +183,7 @@ func UnpackAMRWB(p []byte, octetAligned bool) (frames []Frame, cmr uint8, err er
 		if octetAligned {
 			r.n += 2
 		}
-		if !validFT(uint8(ft)) {
+		if !a.validFT(uint8(ft)) {
 			return nil, 0, fmt.Errorf("invalid frame type %d", ft)
 		}
 		frames = append(frames, Frame{FT: uint8(ft), Good: q == 1})
@@ -161,11 +191,11 @@ func UnpackAMRWB(p []byte, octetAligned bool) (frames []Frame, cmr uint8, err er
 			break
 		}
 		if len(frames) > 32 {
-			return nil, 0, errors.New("too many AMR-WB frames in one packet")
+			return nil, 0, fmt.Errorf("too many %s frames in one packet", a.name)
 		}
 	}
 	for i := range frames {
-		bits := amrwbBits[frames[i].FT]
+		bits := a.bits[frames[i].FT]
 		if frames[i].Bits, err = r.getBits(bits); err != nil {
 			return nil, 0, err
 		}
@@ -178,25 +208,29 @@ func UnpackAMRWB(p []byte, octetAligned bool) (frames []Frame, cmr uint8, err er
 
 // StorageFrame renders a frame in the RFC 4867 §5.3 storage format
 // (header byte + speech bytes), the input of common AMR-WB decoders.
-func (f Frame) StorageFrame() []byte {
+func (f Frame) StorageFrame() []byte { return amrWB.storage(f) }
+
+func (a amrFormat) storage(f Frame) []byte {
 	h := f.FT << 3
 	if f.Good {
 		h |= 0x04
 	}
-	out := make([]byte, 1+FrameBytes(f.FT))
+	out := make([]byte, 1+a.frameBytes(f.FT))
 	out[0] = h
 	copy(out[1:], f.Bits)
 	return out
 }
 
 // FrameFromStorage parses one storage-format frame.
-func FrameFromStorage(b []byte) (Frame, error) {
+func FrameFromStorage(b []byte) (Frame, error) { return amrWB.fromStorage(b) }
+
+func (a amrFormat) fromStorage(b []byte) (Frame, error) {
 	if len(b) == 0 {
 		return Frame{}, errors.New("empty frame")
 	}
 	ft := b[0] >> 3 & 15
-	if !validFT(ft) || len(b) < 1+FrameBytes(ft) {
+	if !a.validFT(ft) || len(b) < 1+a.frameBytes(ft) {
 		return Frame{}, fmt.Errorf("bad storage frame (type %d, %d bytes)", ft, len(b))
 	}
-	return Frame{FT: ft, Good: b[0]&0x04 != 0, Bits: append([]byte(nil), b[1:1+FrameBytes(ft)]...)}, nil
+	return Frame{FT: ft, Good: b[0]&0x04 != 0, Bits: append([]byte(nil), b[1:1+a.frameBytes(ft)]...)}, nil
 }

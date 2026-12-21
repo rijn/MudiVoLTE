@@ -11,12 +11,14 @@ import (
 	"time"
 )
 
-// earlyCall is a network call that counts the audio it takes before the
-// answer: none of the phone's voice may reach the network then.
+// earlyCall is a network call behind the router's firewall: its audio gets in
+// only after a packet of ours went out. Before the answer it may take
+// silence, none of the phone's voice.
 type earlyCall struct {
 	*fakeIMSCall
 	answered   atomic.Bool
-	preAnswer  atomic.Int32
+	silence    atomic.Int32
+	voice      atomic.Int32
 	postAnswer atomic.Int32
 }
 
@@ -24,7 +26,15 @@ func (c *earlyCall) WriteRTP(ctx context.Context, data []byte) error {
 	if c.answered.Load() {
 		c.postAnswer.Add(1)
 	} else {
-		c.preAnswer.Add(1)
+		quiet := true
+		for _, b := range data[12:] {
+			quiet = quiet && b == alawEncode(0)
+		}
+		if quiet {
+			c.silence.Add(1)
+		} else {
+			c.voice.Add(1)
+		}
 	}
 	return c.fakeIMSCall.WriteRTP(ctx, data)
 }
@@ -51,6 +61,10 @@ func (d *earlyDialer) Dial(ctx context.Context, to string) (imsCall, error) {
 			pkt[12+k] = alawEncode(int16(8000 * math.Sin(2*math.Pi*440*float64(i*160+k)/8000)))
 		}
 		seq++
+		if d.call.silence.Load() == 0 {
+			time.Sleep(20 * time.Millisecond)
+			continue // dropped by the firewall
+		}
 		select {
 		case d.call.loop <- pkt:
 		case <-ctx.Done():
@@ -118,7 +132,10 @@ func TestSIPOutgoingEarlyMedia(t *testing.T) {
 	if n := early.Load(); n < 20 {
 		t.Fatalf("the phone got %d RTP packets of early media, want most of 50", n)
 	}
-	if n := call.preAnswer.Load(); n != 0 {
+	if n := call.silence.Load(); n > 3 {
+		t.Errorf("%d packets of silence to the network in about a second", n)
+	}
+	if n := call.voice.Load(); n != 0 {
 		t.Fatalf("%d packets of the phone's voice reached the network before the answer", n)
 	}
 	// After the answer the same bridge carries the call both ways.
@@ -160,6 +177,48 @@ func TestSIPOutgoingEarlyMediaThenFailure(t *testing.T) {
 		t.Fatalf("codes %v, want 183 then 480", codes)
 	}
 	waitFor(t, func() bool { return rig.mgr.current() == nil }, "the line was not released")
+}
+
+type recordingLeg struct {
+	netAudio
+	frames [][]int16
+}
+
+func (l *recordingLeg) WriteFrame(_ context.Context, pcm []int16) error {
+	l.frames = append(l.frames, pcm)
+	return nil
+}
+
+// Until the gate opens the phone's voice stays here, and silence goes out at
+// once and then every second.
+func TestGatedLeg(t *testing.T) {
+	loud := make([]int16, frameSamples16k)
+	for i := range loud {
+		loud[i] = 9000
+	}
+	rec := &recordingLeg{}
+	g := &gatedLeg{netAudio: rec}
+	for i := range 101 {
+		_ = g.WriteFrame(context.Background(), loud)
+		if i == 0 && len(rec.frames) != 1 {
+			t.Fatal("nothing went out with the first frame")
+		}
+	}
+	if len(rec.frames) != 3 {
+		t.Fatalf("%d frames in 2 s, want 3", len(rec.frames))
+	}
+	for _, f := range rec.frames {
+		for _, s := range f {
+			if s != 0 {
+				t.Fatal("the phone's voice went out before the answer")
+			}
+		}
+	}
+	g.open.Store(true)
+	_ = g.WriteFrame(context.Background(), loud)
+	if len(rec.frames) != 4 || rec.frames[3][0] != 9000 {
+		t.Fatal("the open gate does not pass the voice")
+	}
 }
 
 type dialerFunc func(ctx context.Context, to string) (imsCall, error)

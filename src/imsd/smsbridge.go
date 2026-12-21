@@ -6,7 +6,8 @@ package main
 // over SGs, to the modem) or over IMS (saveSMS), goes to every phone account
 // as a SIP MESSAGE from the sender's number, so that Linphone shows a
 // conversation with that number. A phone that is away gets it as soon as it
-// registers again. The state file keeps who still waits for which SMS: a
+// registers again; a phone whose Linphone sleeps is woken by a push
+// (flexiapi.go), once per SMS. The state file keeps who still waits for which SMS: a
 // restart neither loses messages nor sends them twice. Without a state file
 // (the first start) the SMS already on the router count as delivered, and
 // only new ones go to the phones.
@@ -75,7 +76,7 @@ const (
 	smsSendWait    = 20 * time.Second   // how long a phone's message waits for smsd's verdict
 	smsWatchLate   = 10 * time.Minute   // and then how long the outcome is still awaited
 	maxSMSParts    = 10                 // longer messages are refused: 513
-	smsIDPrefix    = "sms-"             // the MESSAGEs of one SMS: this, then its smsKey
+	smsIDPrefix    = "sms-"             // the MESSAGEs of one SMS: this, then smsPending.ID
 )
 
 type smsBridge struct {
@@ -97,6 +98,7 @@ type smsBridge struct {
 	found map[string]time.Time // key → when this process found the SMS, on mono
 	retry map[string]time.Time // key|user → not before
 	fails map[string]int       // key|user → failed attempts in a row
+	woken map[string]bool      // key|user → pushed for this SMS
 	seq   int
 }
 
@@ -107,12 +109,24 @@ type smsState struct {
 type smsPending struct {
 	Received string   `json:"received"`          // RFC 3339: when the daemon found it, the start of smsKeepPending
 	Pending  []string `json:"pending,omitempty"` // phone logins still waiting for it
+	// ID names the SMS in the Call-ID of its MESSAGEs. It is random: a push
+	// takes it to the push server, and a hash of the sender and the text
+	// would let one guess a short text. Empty in the state of an older
+	// version: the smsKey then.
+	ID string `json:"id,omitempty"`
+}
+
+func (p *smsPending) callID(key string) string {
+	if p.ID != "" {
+		return smsIDPrefix + p.ID
+	}
+	return smsIDPrefix + key
 }
 
 func newSMSBridge(cfg SMSConfig, inbox string, lan *lanSIP, log *slog.Logger) *smsBridge {
 	b := &smsBridge{cfg: cfg.withDefaults(), inbox: inbox, lan: lan, log: log, loc: time.Local, now: time.Now, mono: time.Now,
 		poll: smsPoll, sendWait: smsSendWait, watchLate: smsWatchLate, retryMin: time.Minute, retryMax: 15 * time.Minute,
-		kickc: make(chan struct{}, 1), found: map[string]time.Time{}, retry: map[string]time.Time{}, fails: map[string]int{},
+		kickc: make(chan struct{}, 1), found: map[string]time.Time{}, retry: map[string]time.Time{}, fails: map[string]int{}, woken: map[string]bool{},
 		state: smsState{Messages: map[string]*smsPending{}}}
 	raw, err := os.ReadFile(b.cfg.StateFile)
 	switch {
@@ -179,6 +193,7 @@ func smsKey(it smsItem) string {
 
 type smsWork struct {
 	key, user string
+	id        string // of the MESSAGEs
 	it        smsItem
 }
 
@@ -212,7 +227,7 @@ func (b *smsBridge) scan(ctx context.Context) {
 		present[k] = true
 		p := b.state.Messages[k]
 		if p == nil {
-			p = &smsPending{Received: now.Format(time.RFC3339), Pending: append([]string(nil), users...)}
+			p = &smsPending{Received: now.Format(time.RFC3339), Pending: append([]string(nil), users...), ID: strings.TrimPrefix(newPushCallID(), "mv-")}
 			b.state.Messages[k] = p
 			b.found[k] = mono
 			changed = true
@@ -251,7 +266,7 @@ func (b *smsBridge) scan(ctx context.Context) {
 			if until, ok := b.retry[k+"|"+u]; ok && now.Before(until) {
 				continue
 			}
-			todo = append(todo, smsWork{key: k, user: u, it: it})
+			todo = append(todo, smsWork{key: k, user: u, id: p.callID(k), it: it})
 		}
 		p.Pending = kept
 	}
@@ -259,6 +274,11 @@ func (b *smsBridge) scan(ctx context.Context) {
 		if !present[k] {
 			delete(b.state.Messages, k) // deleted from the router (GL admin panel)
 			delete(b.found, k)
+			for rk := range b.woken {
+				if strings.HasPrefix(rk, k+"|") {
+					delete(b.woken, rk)
+				}
+			}
 			changed = true
 		}
 	}
@@ -274,19 +294,67 @@ func (b *smsBridge) scan(ctx context.Context) {
 		}
 		if failed[w.user] {
 			b.later(w.key, w.user, nil) // one try per phone and pass: a silent phone costs msgTimeout each
+			b.wake(ctx, w)
 			continue
 		}
 		if len(b.lan.reg.forUser(w.user)) == 0 {
+			b.wake(ctx, w)
 			continue // away: its REGISTER brings it back here
 		}
-		ok, err := b.lan.sendText(ctx, w.user, w.it.From, smsDisplayName(w.it.From), w.it.Text, smsIDPrefix+w.key)
+		ok, err := b.lan.sendText(ctx, w.user, w.it.From, smsDisplayName(w.it.From), w.it.Text, w.id)
 		if !ok {
 			failed[w.user] = true
 			b.later(w.key, w.user, err)
+			b.wake(ctx, w)
 			continue
 		}
 		b.delivered(w.key, w.user)
 		b.log.Info("SMS: delivered to a phone", "user", w.user, "from", maskNumber(w.it.From))
+	}
+}
+
+// wake sends a push to the sleeping devices of a phone that has not taken an
+// SMS: Linphone starts, registers, and phoneOnline brings the SMS to it. The
+// push names the Call-ID of the MESSAGE, which Linphone on an iPhone waits
+// for to show the text. One push per SMS and phone, and only for an SMS this
+// process found: a restart does not push the old ones again.
+func (b *smsBridge) wake(ctx context.Context, w smsWork) {
+	l, key, user := b.lan, w.key, w.user
+	if l.pusher == nil {
+		return
+	}
+	rk := key + "|" + user
+	b.mu.Lock()
+	_, found := b.found[key]
+	again := b.woken[rk]
+	if found {
+		b.woken[rk] = true
+	}
+	b.mu.Unlock()
+	if !found || again {
+		return
+	}
+	live := map[string]bool{}
+	for _, bd := range l.reg.forUser(user) {
+		if l.reachable(bd) {
+			live[deviceKey(bd.user, bd.instance, bd.source)] = true
+		}
+	}
+	for _, p := range l.push.forUser(user) {
+		if _, _, ok := p.messagePush(); !ok || live[deviceKey(p.User, p.Instance, "")] {
+			continue
+		}
+		go func(p pushParams) {
+			c, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if err := l.pusher.push(c, p, "message", w.id+"@"+l.ip.String()); err != nil {
+				if ctx.Err() == nil {
+					b.log.Warn("SMS: push to the phone failed", "user", user, "err", err)
+				}
+				return
+			}
+			b.log.Info("SMS: push sent to the phone", "user", user)
+		}(p)
 	}
 }
 
@@ -311,11 +379,16 @@ func (b *smsBridge) delivered(key, user string) bool {
 // pieces and the 200 for one says nothing about the rest: the next attempt
 // settles those.
 func (b *smsBridge) lateAnswer(id, user string) {
-	key, ok := strings.CutPrefix(id, smsIDPrefix)
-	if !ok || strings.Contains(key, ".") {
-		return
+	key := ""
+	b.mu.Lock()
+	for k, p := range b.state.Messages {
+		if p.callID(k) == id {
+			key = k
+			break
+		}
 	}
-	if b.delivered(key, user) {
+	b.mu.Unlock()
+	if key != "" && b.delivered(key, user) {
 		b.log.Info("SMS: delivered to a phone, its answer came late", "user", user)
 	}
 }

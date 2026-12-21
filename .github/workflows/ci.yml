@@ -23,10 +23,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: src/imsd/go.mod
-      - name: AMR-WB codec and ffmpeg for the media tests
+      - name: AMR codecs and ffmpeg for the media tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libopencore-amrwb-dev libvo-amrwbenc-dev ffmpeg
+          sudo apt-get install -y --no-install-recommends libopencore-amrwb-dev libopencore-amrnb-dev libvo-amrwbenc-dev ffmpeg
       - name: volte library
         working-directory: volte
         run: |
@@ -67,6 +67,7 @@ jobs:
             package/install.sh.in package/build.sh \
             package/control/postinst package/control/prerm package/control/postrm \
             package/files/usr/sbin/mudi-volte package/files/etc/init.d/mudi-volte \
+            package/files/etc/init.d/mudi-volte-restore \
             package/files/usr/share/mudi-screen/apps/volte/app.sh \
             package/tests/run.sh package/toolchain/*.sh scripts/*.sh
       - name: Setup, restore and display lifecycle

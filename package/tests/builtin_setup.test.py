@@ -67,7 +67,10 @@ uci() {
  echo "uci $*" >>"$SB/events"
  [ "$1" = -q ] && shift
  case "$1 $2" in
- 'get mudi-volte.main.voice') echo "${VOICE:-builtin}" ;;
+ 'get mudi-volte.main.voice')
+  if [ -e "$SB/voice" ]; then cat "$SB/voice"; else echo "${VOICE:-builtin}"; fi ;;
+ 'set mudi-volte.main.voice=builtin') echo builtin >"$SB/voice" ;;
+ 'delete mudi-volte.main.voice') : >"$SB/voice" ;;
  'get mudi-volte.main.country') echo 44 ;;
  'get mudi-volte.main.enabled') echo 1 ;;
  esac
@@ -185,6 +188,43 @@ class BuiltinSetup(unittest.TestCase):
                 for e in ("init enable", "init start", "reboot", "power_saving_off", "enabled=1"):
                     self.assertNotIn(e, ev)
                 self.assertFalse((self.sb / "data/modem.orig").exists())
+
+    def test_mode_switch(self):
+        self.orig("ims=0\nvoice_disable=3\nmode_pref=AUTO\nvoice_domain=3\nue_usage=0\n")
+        r = self.run_cli("cmd_mode; cmd_mode external -y", **OWN)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("builtin\n"), r.stdout)
+        self.assertEqual(self.writes(), ['AT+QCFG="ims",2', 'AT+QCALLCFG="voice_disable",3',
+                                         'AT+QNWPREFCFG="ue_usage_setting",1', 'AT+QNWPREFCFG="voice_domain",1'])
+        self.assertIn("reboot", self.read("events"))
+        self.assertEqual(self.read("voice"), "")
+        (self.sb / "at").unlink()
+        r = self.run_cli("cmd_mode builtin -y; cmd_mode", **EXTERNAL)
+        self.assertSwitched(r)
+        self.assertTrue(r.stdout.endswith("builtin\n"), r.stdout)
+
+    def test_failed_mode_switch_keeps_the_mode(self):
+        for want, state, fail, kept in (("external", OWN, 'voice_domain",1', "builtin"),
+                                        ("builtin", EXTERNAL, 'voice_disable",2', "")):
+            with self.subTest(want=want):
+                for f in ("at", "events"):
+                    (self.sb / f).unlink(missing_ok=True)
+                (self.sb / "voice").write_text(kept)
+                r = self.run_cli("cmd_mode %s -y" % want, FAIL_AT=fail, **state)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual(self.read("voice").strip(), kept)
+                self.assertNotIn("reboot", self.read("events"))
+                # The web pages show the last line of stderr.
+                self.assertIn("setup stopped", r.stderr.strip().splitlines()[-1])
+                self.assertIn("stays in the", r.stdout)
+
+    def test_mode_that_cannot_run_is_refused_at_once(self):
+        (self.sb / "voice").write_text("")
+        r = self.run_cli("cmd_mode builtin --detach", CHECK="fail", **EXTERNAL)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("5.15.180-perf", r.stderr)
+        self.assertEqual((self.writes(), self.read("voice")), ([], ""))
+        self.assertFalse((self.sb / "setup.state").exists(), "a background run was started")
 
     def test_status(self):
         r = self.run_cli("cmd_status", **FACTORY)

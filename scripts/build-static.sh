@@ -58,8 +58,8 @@ trap 'rm -f "$cfg"' EXIT
 echo '{"mode": "check"}' >"$cfg"
 log=$("$out" -mode check -config "$cfg" 2>&1)
 echo "$log"
-if ! echo "$log" | grep -q 'network_codecs=AMR-WB,'; then
-	echo "error: AMR-WB is not first in network_codecs" >&2
+if ! echo "$log" | grep -q 'network_codecs=AMR-WB,AMR,'; then
+	echo "error: AMR-WB and AMR are not first in network_codecs" >&2
 	exit 1
 fi
 ls -l "$out"

@@ -95,6 +95,12 @@ func (s *pushStore) remember(user, instance string, contact sip.Uri, now time.Ti
 	if old, ok := s.byKey[key]; ok && old.Provider == p.Provider && old.Param == p.Param && old.PRID == p.PRID {
 		return false, nil
 	}
+	// Woken for a message, an iPhone registers from its notification
+	// extension. Should that Contact name no call token, the one the app gave
+	// stays: without it the phone would not ring any more.
+	if old, ok := s.byKey[key]; ok && old.Provider == p.Provider && old.canPush() && !p.canPush() {
+		return false, nil
+	}
 	p.User, p.Instance, p.Updated = user, instance, now.UTC()
 	s.byKey[key] = p
 	return true, s.saveLocked()

@@ -57,4 +57,5 @@ EOF
 fi
 /etc/init.d/mudi-volte stop >/dev/null 2>&1
 /etc/init.d/mudi-volte disable >/dev/null 2>&1
+/etc/init.d/mudi-volte-restore disable >/dev/null 2>&1
 exit 0

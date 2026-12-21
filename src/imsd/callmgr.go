@@ -678,14 +678,24 @@ func (eb *earlyBridge) stop() {
 }
 
 // gatedLeg is a network leg that takes nothing from the phone until open.
+// Until then it sends a frame of silence at once and then every second: the
+// router's firewall lets the network's RTP in only as the answer to a packet
+// of ours, and without one the caller heard nothing before the answer.
 type gatedLeg struct {
 	netAudio
-	open atomic.Bool
+	open   atomic.Bool
+	closed int // frames not passed on; only the bridge's pump writes
 }
+
+const gateKeepalive = 50 // frames of 20 ms
 
 func (g *gatedLeg) WriteFrame(ctx context.Context, pcm []int16) error {
 	if !g.open.Load() {
-		return nil
+		g.closed++
+		if g.closed%gateKeepalive != 1 {
+			return nil
+		}
+		pcm = make([]int16, frameSamples16k)
 	}
 	return g.netAudio.WriteFrame(ctx, pcm)
 }

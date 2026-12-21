@@ -64,6 +64,7 @@ modem_sync() { echo "AT+QEFSSYNC=0" >>"$SB/at"; }
 ims_mode() { [ "${MODE:-1}" = none ] || echo "${MODE:-1}"; }
 voice_disable() { echo "${VD:-2}"; }
 mode_pref() { echo AUTO; }
+nr5g_disable() { echo "${SA:-0}"; }
 voice_domain() { echo "${VDOM:-3}"; }
 ue_usage() { echo "${UE:-0}"; }
 at() { echo 001010000000000; }
@@ -708,6 +709,20 @@ class FailedSetup(unittest.TestCase):
         self.assertEqual(self.read("at").splitlines(),
                          SETUP + ['AT+QNWPREFCFG="mode_pref",LTE:NR5G'] + BEFORE[::-1])
 
+    def test_lte_only_turns_standalone_5g_off(self):
+        lock = ['AT+QNWPREFCFG="mode_pref",LTE:NR5G', 'AT+QNWPREFCFG="nr5g_disable_mode",1']
+        r = self.setup("--lte-only")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read("at").splitlines(), SETUP + lock)
+        self.assertIn("nr5g_disable=0", self.read("data/modem.orig").splitlines())
+        (self.sb / "at").unlink()
+        r = self.setup("--lte-only", FAIL_AT="nr5g_disable_mode")
+        self.assertLeftAlone_at(r, SETUP + lock + ['AT+QNWPREFCFG="mode_pref",AUTO'] + BEFORE[::-1])
+
+    def assertLeftAlone_at(self, r, writes):
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.read("at").splitlines(), writes)
+
     def test_refused_mode_switch_keeps_sleep_settings(self):
         # Review 14.11 (docs): "a failed setup leaves the router as it was",
         # but sleep and auto power-off were off already, on a router that
@@ -734,7 +749,7 @@ class FailedSetup(unittest.TestCase):
 
     def test_values_saved_by_an_earlier_setup_stay(self):
         (self.sb / "data").mkdir()
-        saved = "ims=0\nvoice_disable=3\nmode_pref=AUTO\nvoice_domain=3\nue_usage=0\n"
+        saved = "ims=0\nvoice_disable=3\nmode_pref=AUTO\nvoice_domain=3\nue_usage=0\nnr5g_disable=0\n"
         (self.sb / "data/modem.orig").write_text(saved)
         r = self.setup(FAIL_AT="voice_domain")
         self.assertLeftAlone(r)
@@ -889,6 +904,97 @@ class FirmwareUpdate(unittest.TestCase):
         for p in self.kept(text):
             self.assertIn(p, self.kept(joined))
             self.assertEqual(p, p.strip())  # the update script tests the path as written
+
+    def test_the_restore_service_is_kept(self):
+        kept = self.kept(self.RULE.read_text())
+        start = re.search(r"^START=(\d+)$", RESTORE.read_text(), re.M).group(1)
+        self.assertIn("/etc/init.d/mudi-volte-restore", kept)
+        self.assertIn("/etc/rc.d/S%smudi-volte-restore" % start, kept)
+
+
+RESTORE = ROOT / "package/files/etc/init.d/mudi-volte-restore"
+
+
+class Restore(unittest.TestCase):
+    """The package after a GL firmware update: postinst keeps a copy of the
+    .ipk opkg installs, and mudi-volte-restore installs it when the package is
+    gone. The real scripts, with paths in the sandbox and opkg, logger and
+    sleep replaced."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mudi-restore-")
+        self.addCleanup(self.tmp.cleanup)
+        self.sb = Path(self.tmp.name)
+        for d in ("data", "run", "info", "pkg"):
+            (self.sb / d).mkdir()
+
+    def ipk(self, name, version, package="mudi-volte"):
+        d = self.sb / "pkg"
+        (d / "control").write_text("Package: %s\nVersion: %s\nDepends: libc\n" % (package, version))
+        subprocess.run(["tar", "-czf", "control.tar.gz", "./control"], cwd=d, check=True)
+        subprocess.run(["tar", "-czf", str(self.sb / name), "./control.tar.gz"], cwd=d, check=True)
+        return self.sb / name
+
+    @unittest.skipUnless(HOST_PROC, "postinst reads /proc")
+    def keep(self, *argv, version="1.2.3-1", cwd=None):
+        """keep_copy of postinst, run by an 'opkg' with these arguments."""
+        s = (ROOT / "package/control/postinst").read_text()
+        body = s[s.index("COPY=/etc"):s.index("\nkeep_copy\n")] + "\nkeep_copy\n"
+        body = swap(body, "/etc/mudi-volte/package.ipk", str(self.sb / "data/package.ipk"))
+        body = swap(body, "/usr/lib/opkg/info", str(self.sb / "info"))
+        body = body.replace("/var/run", str(self.sb / "run"))
+        (self.sb / "info/mudi-volte.control").write_text("Package: mudi-volte\nVersion: %s\n" % version)
+        (self.sb / "postinst").write_text(body)
+        (self.sb / "opkg").write_text(" ".join(SHELL) + ' "$SB/postinst"\nexit $?\n')
+        r = subprocess.run([*SHELL, str(self.sb / "opkg"), *argv], cwd=cwd, text=True, capture_output=True,
+                           env={**os.environ, "SB": str(self.sb)}, timeout=10)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(list((self.sb / "run").iterdir()), [])
+        copy = self.sb / "data/package.ipk"
+        return copy.read_bytes() if copy.exists() else None
+
+    @unittest.skipUnless(HOST_PROC, "postinst reads /proc")
+    def test_postinst_keeps_the_package_opkg_installs(self):
+        new, other = self.ipk("upload.ipk", "1.2.3-1"), self.ipk("other.ipk", "9-1", "other")
+        self.assertEqual(self.keep("install", str(other), str(new)), new.read_bytes())
+        (self.sb / "data/package.ipk").unlink()
+        self.assertEqual(self.keep("install", "upload.ipk", cwd=self.sb), new.read_bytes())
+        # Installed from the copy itself.
+        self.assertEqual(self.keep("install", str(self.sb / "data/package.ipk")), new.read_bytes())
+        # No file to copy (a feed): the copy of this version stays, that of another goes.
+        self.assertEqual(self.keep("install", "mudi-volte"), new.read_bytes())
+        self.assertIsNone(self.keep("install", "mudi-volte", version="2-1"))
+
+    def restore(self, fails=0):
+        body = RESTORE.read_text().split("\n", 1)[1]
+        body = swap(body, "/etc/mudi-volte/package.ipk", str(self.sb / "data/package.ipk"))
+        body = swap(body, "/usr/lib/opkg/info", str(self.sb / "info"))
+        body = body.replace("/tmp/mudi-volte-restore.log", str(self.sb / "log"))
+        body = body.replace("/etc/config/", str(self.sb) + "/config-")
+        body = swap(body, ">/dev/null 2>&1 &", "")
+        stubs = """
+logger() { echo "log $*" >>"$SB/events"; }
+sleep() { :; }
+opkg() {
+ echo "opkg $*" >>"$SB/events"
+ [ "$(grep -c ^opkg "$SB/events")" -gt "$FAILS" ] || return 255
+ echo x >"$SB/info/mudi-volte.control"
+}
+start
+"""
+        (self.sb / "events").write_text("")
+        (self.sb / "restore").write_text(body + stubs)
+        subprocess.run([*SHELL, str(self.sb / "restore")], timeout=10, check=False,
+                       env={**os.environ, "SB": str(self.sb), "FAILS": str(fails)})
+        return [e.split()[0] for e in (self.sb / "events").read_text().splitlines()]
+
+    def test_restore_installs_the_missing_package(self):
+        self.assertEqual(self.restore(), [])  # no copy
+        self.ipk("data/package.ipk", "1.2.3-1")
+        self.assertEqual(self.restore(fails=2), ["log", "opkg", "opkg", "opkg", "log"])  # opkg was busy
+        self.assertEqual(self.restore(), [])  # installed
+        (self.sb / "info/mudi-volte.control").unlink()
+        self.assertEqual(self.restore(fails=99).count("opkg"), 20)  # gives up
 
 
 if __name__ == "__main__":

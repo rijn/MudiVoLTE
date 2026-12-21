@@ -76,7 +76,21 @@ func TestOfferFormatsFiltered(t *testing.T) {
 	if got := strings.Join(names, " "); got != "PCMA/8000 PCMU/8000 telephone-event/8000" {
 		t.Fatal(got)
 	}
-	if len(OfferFormats(nil)) != 5 {
+	if len(OfferFormats(nil)) != 6 {
 		t.Fatal("unfiltered offer")
+	}
+}
+
+// AMR is taken in the offerer's order, but never instead of AMR-WB.
+func TestNegotiateAMR(t *testing.T) {
+	nb, wb, pcma := Format{PT: 97, Name: "AMR", ClockRate: 8000}, Format{PT: 98, Name: "AMR-WB", ClockRate: 16000}, Format{PT: 8, Name: "PCMA", ClockRate: 8000}
+	for _, tc := range []struct {
+		offer []Format
+		want  int
+	}{{[]Format{nb, wb}, 98}, {[]Format{wb, nb}, 98}, {[]Format{nb, pcma}, 97}, {[]Format{pcma, nb}, 8}, {[]Format{nb, pcma, wb}, 98}} {
+		n, err := Negotiate(Audio{Addr: netip.MustParseAddrPort("192.0.2.1:4000"), Formats: tc.offer}, DefaultCodecs)
+		if err != nil || n.Codec.PT != tc.want {
+			t.Errorf("%v: PT %d, %v, want %d", tc.offer, n.Codec.PT, err, tc.want)
+		}
 	}
 }

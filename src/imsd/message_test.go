@@ -462,20 +462,20 @@ func TestSMSLateAnswerEndsAttempts(t *testing.T) {
 		defer b.mu.Unlock()
 		for k, p := range b.state.Messages {
 			if containsString(p.Pending, "iphone") {
-				return k, true
+				return p.callID(k), true
 			}
 		}
 		return "", false
 	}
-	key, ok := pending()
+	id, ok := pending()
 	if !ok {
 		t.Fatal("the SMS is not pending for iphone")
 	}
-	b.lateAnswer(smsIDPrefix+key+".0", "iphone")
+	b.lateAnswer(id+".0", "iphone")
 	if _, ok := pending(); !ok {
 		t.Fatal("the answer for one piece settled the SMS")
 	}
-	b.lateAnswer(smsIDPrefix+key, "iphone")
+	b.lateAnswer(id, "iphone")
 	if _, ok := pending(); ok {
 		t.Fatal("the late answer did not settle the SMS")
 	}
@@ -875,4 +875,76 @@ func TestSMSPendingClockStep(t *testing.T) {
 	if p := pending(b); len(p) != 0 {
 		t.Errorf("after smsKeepPending: pending %v, want none", p)
 	}
+}
+
+// A phone whose Linphone sleeps is woken for an SMS once: the push names the
+// Call-ID of the MESSAGE that comes when the phone registers. A phone with a
+// live connection gets no push.
+func TestSMSWakesSleepingPhone(t *testing.T) {
+	rig := newTestRig(t, &Config{}, false) // pixel and iphone
+	fp := &smsPusher{got: make(chan [3]string, 10)}
+	rig.lan.pusher = fp
+	for _, p := range []pushParams{iphonePush, {User: "pixel", Instance: "urn:uuid:2", Provider: "fcm", Param: "1", PRID: "a:b"}} {
+		rig.lan.push.byKey[pushKey(p.User, p.Instance, p.PRID)] = p
+	}
+	c := smsTestDirs(t)
+	run := func() func() {
+		b := newSMSBridge(c, "", rig.lan, newTestLogger(t))
+		b.poll, b.retryMin = 20*time.Millisecond, 20*time.Millisecond
+		rig.lan.setSMS(b, b.phoneOnline)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); b.run(ctx) }()
+		stop := sync.OnceFunc(func() { cancel(); <-done })
+		t.Cleanup(stop)
+		return stop
+	}
+	stop := run()
+	pixel := newTestPhoneUser(t, "127.0.0.1", "pixel")
+	pixel.instance = "urn:uuid:2"
+	if res, err := pixel.register(rig.srvAddr, testPass); err != nil || res.StatusCode != 200 {
+		t.Fatalf("register: %v %v", res, err)
+	}
+	waitFor(t, func() bool { _, err := os.Stat(c.StateFile); return err == nil }, "the first pass")
+	writeSpoolSMS(t, c.Incoming, "GMS1.a", "447700900789", "26-12-21 10:00:00", "wake up")
+	first := pixel.nextMessage(t, 3*time.Second)
+	var got [3]string
+	select {
+	case got = <-fp.got:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no push")
+	}
+	if got != [3]string{"iphone", "message", first.CallID().Value()} {
+		t.Fatalf("push %v, Call-ID %s", got, first.CallID().Value())
+	}
+	none := func() {
+		t.Helper()
+		select {
+		case p := <-fp.got:
+			t.Fatalf("one more push: %v", p)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	none()
+	stop()
+	run() // a restart does not push again
+	none()
+	iphone := newTestPhoneUser(t, "127.0.0.1", "iphone")
+	if res, err := iphone.register(rig.srvAddr, testPass); err != nil || res.StatusCode != 200 {
+		t.Fatalf("register: %v %v", res, err)
+	}
+	if m := iphone.nextMessage(t, 3*time.Second); m.CallID().Value() != got[2] || string(m.Body()) != "wake up" {
+		t.Fatalf("the SMS after the push: %s %q", m.CallID().Value(), m.Body())
+	}
+	waitFor(t, func() bool {
+		b, _ := os.ReadFile(c.StateFile)
+		return !bytes.Contains(b, []byte("pending"))
+	}, "the answers of both phones")
+}
+
+type smsPusher struct{ got chan [3]string }
+
+func (f *smsPusher) push(_ context.Context, p pushParams, kind, callID string) error {
+	f.got <- [3]string{p.User, kind, callID}
+	return nil
 }

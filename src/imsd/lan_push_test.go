@@ -143,3 +143,24 @@ func TestRegisterKeepsPushParameters(t *testing.T) {
 		t.Fatalf("push parameters: %+v", got)
 	}
 }
+
+// A REGISTER without a call token (an iPhone's notification extension) does
+// not take away the one the phone rings with.
+func TestPushStoreKeepsTheCallToken(t *testing.T) {
+	s := newPushStore("")
+	var full, remote sip.Uri
+	if err := sip.ParseUri(linphoneIOSContact, &full); err != nil {
+		t.Fatal(err)
+	}
+	if err := sip.ParseUri("sip:iphone@192.168.8.20:5;pn-provider=apns;pn-param=ABCD1234.org.linphone.phone.remote;pn-prid=r1:remote", &remote); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []sip.Uri{full, remote} {
+		if _, err := s.remember("iphone", "a", u, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p := s.forUser("iphone"); len(p) != 1 || !p[0].canPush() {
+		t.Fatalf("%+v", p)
+	}
+}

@@ -4,6 +4,36 @@ Notable changes to MudiVoLTE. The version is in `package/VERSION`; the
 packages and their checksums are on the
 [releases page](https://github.com/xarvel/MudiVoLTE/releases).
 
+## 0.4.0 (2026-12-21)
+
+- Fixed: in 0.3.0 the caller heard silence, not the ringing or the
+  announcement, when the network sent its own tones before the answer. The
+  router's firewall dropped that sound, because nothing had gone out to the
+  network yet; the router now sends short silence until the answer. The
+  microphone still opens only then.
+- The mode of the line (External VoLTE Stack or the modem's own VoLTE) can be
+  switched on the GL admin panel page, in LuCI, on the touchscreen with
+  MudiScreen, and with `mudi-volte mode external | builtin`. A router that
+  cannot run the built-in mode says why before anything changes; when the
+  modem refuses the settings, the line stays in the mode it was in.
+- An SMS wakes a sleeping phone: when Linphone has no connection to the
+  router, the phone gets a push, signs in and receives the SMS. It needs the
+  push account that calls use. The push names a random message ID, not the
+  sender or the text.
+- After a GL firmware update with Keep Settings the package installs itself
+  again at the first start of the new firmware, from a copy it keeps in
+  `/etc/mudi-volte/package.ipk`. This works for updates made with this version
+  or a later one installed.
+- AMR (narrowband) to the network in External VoLTE mode, for operators and
+  numbers without AMR-WB that take no G.711 either; before, such calls failed.
+  AMR-WB stays first.
+- `mudi-volte setup --lte-only` also turns 5G standalone off in the modem;
+  5G NSA stays. `mudi-volte uninstall` gives the setting back. Not for
+  `voice=builtin`, where setup does not look at the option, and not tested on
+  a live modem yet.
+- When the operator refuses a call, the log has the reason it gives (the
+  `Reason` and `Warning` headers), not only the code.
+
 ## 0.3.0 (2026-12-20)
 
 - A second way to carry the line, on the modem's own voice stack
