@@ -107,7 +107,7 @@ func TestSecAgreeLive(t *testing.T) {
 }
 
 func TestChoosePrefersHighestSupportedQ(t *testing.T) {
-	ms, err := ParseMechanisms("digest;q=0.9, ipsec-3gpp;alg=hmac-sha-1-96;ealg=aes-cbc;q=0.5, ipsec-3gpp;alg=hmac-md5-96;ealg=null;q=0.7, ipsec-3gpp;alg=foo;q=1")
+	ms, err := ParseMechanisms("digest;q=0.9, ipsec-3gpp;alg=hmac-sha-1-96;ealg=aes-cbc;q=0.5;spi-c=1000;spi-s=1001;port-c=5000;port-s=5001, ipsec-3gpp;alg=hmac-md5-96;ealg=null;q=0.7;spi-c=1000;spi-s=1001;port-c=5000;port-s=5001, ipsec-3gpp;alg=foo;q=1;spi-c=1000;spi-s=1001;port-c=5000;port-s=5001")
 	if err != nil {
 		t.Fatal(err)
 	}

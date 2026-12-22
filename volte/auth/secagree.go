@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -131,12 +130,21 @@ func (m Mechanism) Supported() bool {
 	return err == nil
 }
 
-// Choose picks the server mechanism to use: the supported one with the
-// highest q (RFC 3329 §2.3); ties keep server order.
+// Complete reports whether the mechanism names the P-CSCF's SPIs and ports,
+// without which no SA can be set up. Some P-CSCFs list more algorithms
+// than they give SPIs for: "ipsec-3gpp;q=0.7;alg=hmac-md5-96;...;spi-c=..;
+// spi-s=..;port-c=..;port-s=..,ipsec-3gpp;q=0.8;alg=hmac-sha-1-96;mod=trans"
+// (issue #1).
+func (m Mechanism) Complete() bool {
+	return m.SPIc != 0 && m.SPIs != 0 && m.PortC != 0 && m.PortS != 0
+}
+
+// Choose picks the server mechanism to use: the supported and complete one
+// with the highest q (RFC 3329 §2.3); ties keep server order.
 func Choose(server []Mechanism) (Mechanism, error) {
 	best, found := Mechanism{}, false
 	for _, m := range server {
-		if !m.Supported() {
+		if !m.Supported() || !m.Complete() {
 			continue
 		}
 		if !found || m.Q > best.Q {
@@ -144,7 +152,11 @@ func Choose(server []Mechanism) (Mechanism, error) {
 		}
 	}
 	if !found {
-		return Mechanism{}, errors.New("no supported ipsec-3gpp mechanism offered")
+		raw := make([]string, len(server))
+		for i, m := range server {
+			raw[i] = m.Raw()
+		}
+		return Mechanism{}, fmt.Errorf("no supported ipsec-3gpp mechanism with SPIs and ports offered: Security-Server: %s", strings.Join(raw, ", "))
 	}
 	return best, nil
 }

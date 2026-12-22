@@ -4,6 +4,14 @@ Notable changes to MudiVoLTE. The version is in `package/VERSION`; the
 packages and their checksums are on the
 [releases page](https://github.com/xarvel/MudiVoLTE/releases).
 
+## 0.4.1 (2026-12-22)
+
+- Registration with operators whose P-CSCF lists a mechanism without SPIs
+  and ports next to a complete one (Telefonica Germany, [#1](https://github.com/xarvel/MudiVoLTE/issues/1)):
+  the router takes the complete one. Before, it took the one the P-CSCF
+  preferred and failed with "SPI 0 is reserved". When no mechanism is
+  complete, the log shows the Security-Server header.
+
 ## 0.4.0 (2026-12-21)
 
 - Fixed: in 0.3.0 the caller heard silence, not the ringing or the
