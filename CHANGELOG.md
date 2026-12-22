@@ -4,6 +4,14 @@ Notable changes to MudiVoLTE. The version is in `package/VERSION`; the
 packages and their checksums are on the
 [releases page](https://github.com/xarvel/MudiVoLTE/releases).
 
+## 0.4.2 (2026-12-22)
+
+- Fixed: over IPv6, an answered incoming call had no sound and dropped
+  after half a minute ([#1](https://github.com/xarvel/MudiVoLTE/issues/1)).
+  When the P-CSCF asked for `rport`, the router answered with a broken Via
+  header (`;rport;received` without values), so the operator never got the
+  answer and never connected the call. Outgoing calls were not affected.
+
 ## 0.4.1 (2026-12-22)
 
 - Registration with operators whose P-CSCF lists a mechanism without SPIs

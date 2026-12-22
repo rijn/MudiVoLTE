@@ -260,6 +260,14 @@ func (c *Conn) handle(frame []byte) {
 		c.log.Warn("unparsable SIP message dropped", "err", err)
 		return
 	}
+	// The address the message came from, for rport and received in the Via
+	// of our responses (RFC 3581 §4). Without it sipgo takes the Via's own
+	// host and port and, for an IPv6 host, cannot split them: the Via went
+	// out as ";rport;received", which the P-CSCF of an IPv6-only operator
+	// dropped, so an answered incoming call never connected (issue #1).
+	if req, ok := msg.(*sip.Request); ok {
+		req.SetSource(c.RemoteAddr().String())
+	}
 	c.dispatch(msg)
 }
 
