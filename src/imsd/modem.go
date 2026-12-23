@@ -81,6 +81,15 @@ func (m *modem) radio(ctx context.Context) (attached bool, rat string, err error
 	if act, ok := parseCOPSAct(out); ok {
 		rat = ratFromAct(act)
 	}
+	// On standalone 5G, EPS may be unregistered even while the 5GS
+	// registration is up. Only ask for 5GS status on NR.
+	if !attached && rat == "NR" {
+		if reply, qerr := m.link.query(ctx, "AT+C5GREG?"); qerr == nil {
+			if fields, ferr := atFields(reply, "+C5GREG:"); ferr == nil && len(fields) >= 2 {
+				attached = fields[1] == "1" || fields[1] == "5"
+			}
+		}
+	}
 	return attached, rat, nil
 }
 
