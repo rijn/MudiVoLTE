@@ -461,6 +461,12 @@ func buildStack(ctx context.Context, cfg *Config, link *ATLink, env pdnEnv, logg
 			ids.Domain = cfg.Domain
 		}
 		logger.Info("identities from the ISIM")
+	} else if fromSIM, errRead := channelIdentities(ctx, link, reader); errRead == nil {
+		ids = fromSIM
+		if cfg.Domain != "" {
+			ids.Domain = cfg.Domain
+		}
+		logger.Info("identities from the ISIM logical channel")
 	} else if ids, err = deriveIdentities(card.IMSI(), card.MCC(), card.MNC(), cfg.Domain); err != nil {
 		return nil, err
 	}
