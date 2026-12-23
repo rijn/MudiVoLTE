@@ -267,6 +267,7 @@ func (c *Conn) handle(frame []byte) {
 	// dropped, so an answered incoming call never connected (issue #1).
 	if req, ok := msg.(*sip.Request); ok {
 		req.SetSource(c.RemoteAddr().String())
+		repairVia(req, frame)
 	}
 	c.dispatch(msg)
 }

@@ -4,6 +4,15 @@ Notable changes to MudiVoLTE. The version is in `package/VERSION`; the
 packages and their checksums are on the
 [releases page](https://github.com/xarvel/MudiVoLTE/releases).
 
+## 0.4.3 (2026-12-23)
+
+- Fixed: incoming calls with an operator whose P-CSCF puts a quoted
+  parameter into its Via header (`oc-algo="loss"`, Telefonica Germany,
+  [#1](https://github.com/xarvel/MudiVoLTE/issues/1)). The router sent
+  that Via back damaged in its answers, so the network matched none of
+  them to the call: the phone rang and answered, the caller kept hearing
+  the ringing, and no sound came. Seen in a capture of such a call.
+
 ## 0.4.2 (2026-12-22)
 
 - Fixed: over IPv6, an answered incoming call had no sound and dropped
