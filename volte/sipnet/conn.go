@@ -36,6 +36,7 @@ type Conn struct {
 	wmu sync.Mutex
 
 	mu      sync.Mutex
+	verify  string // RFC 3329 Security-Server for this protected client connection
 	pending map[string]chan *sip.Response
 	err     error
 	done    chan struct{}
@@ -117,9 +118,52 @@ func (c *Conn) Send(m sip.Message) error {
 	return c.write([]byte(m.String()))
 }
 
+// SetSecurityVerify binds the negotiated list to this connection only.
+// An initial REGISTER has no protected connection. Refresh REGISTERs
+// already carry their own Security-Verify, including during rekeying.
+func (c *Conn) SetSecurityVerify(v string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.verify = v
+}
+
+// RFC 3329 section 2.3, step 3. Work on a copy: dialogs keep the original
+// INVITE for CANCEL and ACK, and a new connection can have a new agreement.
+func (c *Conn) requestBytes(r *Request) []byte {
+	c.mu.Lock()
+	verify := c.verify
+	c.mu.Unlock()
+	if verify == "" || r.Method == "REGISTER" {
+		return r.Bytes()
+	}
+	q := *r
+	q.headers = append([][2]string(nil), r.headers...)
+	q.Set("Security-Verify", verify)
+	// RFC 3261 sections 8.2.2.3 and 9.1 restrict Require/Proxy-Require
+	// for CANCEL and ACK. Keep those requests free of new requirements.
+	if r.Method != "ACK" && r.Method != "CANCEL" {
+		for _, name := range []string{"Require", "Proxy-Require"} {
+			present := false
+			for _, h := range q.headers {
+				if strings.EqualFold(h[0], name) {
+					for _, v := range strings.Split(h[1], ",") {
+						if strings.EqualFold(strings.TrimSpace(v), "sec-agree") {
+							present = true
+						}
+					}
+				}
+			}
+			if !present {
+				q.Add(name, "sec-agree")
+			}
+		}
+	}
+	return q.Bytes()
+}
+
 // SendRequest writes a request outside a client transaction (ACK).
 func (c *Conn) SendRequest(r *Request) error {
-	return c.write(r.Bytes())
+	return c.write(c.requestBytes(r))
 }
 
 func (c *Conn) write(b []byte) error {
@@ -164,7 +208,7 @@ func (c *Conn) Do(ctx context.Context, req *Request, onProvisional func(*sip.Res
 		c.mu.Unlock()
 	}()
 
-	if err := c.write(req.Bytes()); err != nil {
+	if err := c.write(c.requestBytes(req)); err != nil {
 		return nil, err
 	}
 	if req.Method != "INVITE" {

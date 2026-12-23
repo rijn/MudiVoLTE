@@ -619,6 +619,7 @@ func (c *Client) secure(ctx context.Context, s *session, res *sip.Response, akaR
 	if err != nil {
 		return fmt.Errorf("protected connection: %w", err)
 	}
+	s.conn.SetSecurityVerify(auth.VerifyHeader(s.server))
 	return nil
 }
 

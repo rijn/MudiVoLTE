@@ -55,6 +55,7 @@ func (c *Client) Subscribe(ctx context.Context) (time.Duration, error) {
 		s.subFails++
 	} else {
 		s.subFails, s.subRetry = 0, time.Time{}
+		c.cfg.Log.Info("reg-event subscription accepted", "expires", exp)
 	}
 	c.mu.Unlock()
 	return exp, err
