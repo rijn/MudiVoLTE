@@ -310,9 +310,11 @@ func imsProfile(ctx context.Context, cfg *Config, link *ATLink, logger *slog.Log
 // pdnEnv is the live IMS PDN: the interface, our address and the P-CSCFs in
 // the order of attempts.
 type pdnEnv struct {
-	iface string
-	local net.IP
-	pcscf []net.IP
+	assigned net.IP // From CGCONTRDP, without a manual override.
+	addedV6  bool   // This session owns a secondary /128 on the IMS link.
+	iface    string
+	local    net.IP
+	pcscf    []net.IP
 }
 
 // discoverPDN maps CGCONTRDP of the IMS profile to the address and the
@@ -371,7 +373,11 @@ func discoverPDN(ctx context.Context, cfg *Config, link *ATLink, profile int, lo
 			continue
 		}
 		logger.Info("IMS-PDN", "iface", iface, "ip", localIP.String(), "apn", info.APN, "pcscf", fmtIPs(pcscf))
-		return pdnEnv{iface: iface, local: localIP, pcscf: pcscf}, nil
+		env := pdnEnv{iface: iface, local: localIP, pcscf: pcscf}
+		if v6 && override == nil && strings.EqualFold(info.APN, cfg.imsAPN()) {
+			env.assigned = want
+		}
+		return env, nil
 	}
 	return pdnEnv{}, fmt.Errorf("IMS PDN: %w", errors.Join(errs...))
 }

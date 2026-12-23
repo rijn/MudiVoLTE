@@ -466,6 +466,26 @@ func (s *service) bringUp(ctx context.Context, tr *regTracker) (string, error) {
 	if err != nil {
 		return reason, err
 	}
+	if needsPDNAddress(env) {
+		cidr := env.assigned.String() + "/128"
+		if err := setPDNAddress("add", env.iface, env.assigned); err != nil {
+			return endSetup, fmt.Errorf("adding assigned IMS IPv6: %w", err)
+		}
+		defer runIP("-6", "addr", "del", cidr, "dev", env.iface)
+		for n := 0; n < 30 && addrTentative(env.iface, env.assigned); n++ {
+			select {
+			case <-ctx.Done():
+				return endStop, ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		if !hasAddr(env.iface, env.assigned) || addrTentative(env.iface, env.assigned) {
+			return endSetup, errors.New("assigned IMS IPv6 not ready")
+		}
+		s.log.Info("using modem-assigned IMS IPv6")
+		env.addedV6 = true
+		env.local = env.assigned
+	}
 	routes, err := addHostRoutes(env.iface, env.local, env.pcscf)
 	defer routes.remove()
 	if err != nil {
@@ -626,6 +646,12 @@ func (s *service) watch(ctx context.Context, call *dataCall, env pdnEnv, tr *reg
 		}
 		if !hasAddr(env.iface, env.local) {
 			return endPDNLost, fmt.Errorf("%s lost the IMS address", env.iface)
+		}
+		// Renew only the extra /128 we added, never the original SLAAC address.
+		if env.addedV6 && n%12 == 0 {
+			if err := setPDNAddress("change", env.iface, env.local); err != nil {
+				return endPDNLost, fmt.Errorf("renewing assigned IMS IPv6: %w", err)
+			}
 		}
 		if n%2 == 0 { // every 10 s: radio access type and the list of phones
 			if _, rat, err := s.modem.radio(ctx); err == nil {
@@ -802,4 +828,18 @@ func ensureFirewall(log *slog.Logger) {
 		}
 		log.Warn("firewall: rule was missing, added to the running chain", "rule", r.marker)
 	}
+}
+
+// An IMS network may only route packets from the exact address supplied
+// to the modem. Keep SLAAC and respect any local IP override. A /128
+// expires automatically even if the daemon is killed before deferred cleanup.
+func setPDNAddress(op, iface string, addr net.IP) error {
+	_, err := runIP("-6", "addr", op, addr.String()+"/128", "dev", iface, "valid_lft", "240", "preferred_lft", "210")
+	return err
+}
+
+func needsPDNAddress(env pdnEnv) bool {
+	ip := env.assigned.To16()
+	return strings.HasPrefix(env.iface, "rmnet_data") && same64(ip, env.local) &&
+		ip.IsGlobalUnicast() && !bytes.Equal(ip[8:], make([]byte, 8)) && !ip.Equal(env.local)
 }

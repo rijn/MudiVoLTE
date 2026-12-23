@@ -247,6 +247,12 @@ func TestParseCGCONTRDP(t *testing.T) {
 // An operator whose IMS APN is IPv6 only (issue #1): the interface has a
 // link-local and a global IPv6 address and no IPv4.
 func TestFindIMSIfaceIPv6(t *testing.T) {
+	// Do not let an active IMS routing table on the test host
+	// classify our simulated IMS link as the default internet link.
+	oldV6, oldDAD := defaultRouteIface6, addrTentative
+	defer func() { defaultRouteIface6, addrTentative = oldV6, oldDAD }()
+	defaultRouteIface6 = func() string { return "rmnet_data0" }
+	addrTentative = func(string, net.IP) bool { return false }
 	oldIf, oldAd, oldDef := netIfaces, netAddrs, defaultRouteIface
 	defer func() { netIfaces, netAddrs, defaultRouteIface = oldIf, oldAd, oldDef }()
 	netIfaces = func() ([]net.Interface, error) {
