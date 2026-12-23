@@ -563,6 +563,30 @@ func (c *Client) runAKA(ctx context.Context, s *session, res *sip.Response, pcsc
 	}
 }
 
+// An AES-only configuration must never silently negotiate null encryption.
+// Keep the original list intact for Security-Verify.
+func chooseOffered(server []auth.Mechanism, offers []Offer) (auth.Mechanism, error) {
+	normalize := func(v string) string {
+		if v == "" {
+			return "null"
+		}
+		return v
+	}
+	var common []auth.Mechanism
+	for _, m := range server {
+		for _, o := range offers {
+			if m.Alg == o.Alg && normalize(m.Ealg) == normalize(o.Ealg) {
+				common = append(common, m)
+				break
+			}
+		}
+	}
+	if len(common) == 0 {
+		return auth.Mechanism{}, errors.New("no matching IPsec algorithm pair from server")
+	}
+	return auth.Choose(common)
+}
+
 // secure makes the SAs that the challenge res and its AKA run define and
 // connects over them. beside is the session whose SAs stay in use meanwhile.
 func (c *Client) secure(ctx context.Context, s *session, res *sip.Response, akaRes sim.AuthResult, pcscf netip.Addr, beside *session) error {
@@ -570,7 +594,7 @@ func (c *Client) secure(ctx context.Context, s *session, res *sip.Response, akaR
 	if s.server, err = securityServer(res); err != nil {
 		return err
 	}
-	chosen, err := auth.Choose(s.server)
+	chosen, err := chooseOffered(s.server, c.cfg.Offers)
 	if err != nil {
 		return err
 	}
